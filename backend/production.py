@@ -727,6 +727,11 @@ def normalize_production_record(record):
     }
     for key, field in numeric_fields.items():
         normalized[key] = number(value(field))
+    if (normalized["date"] or "") >= "2026-12-01":
+        excluding_freight = number(value("Invoiced Revenue MTDexc"))
+        if excluding_freight is not None:
+            normalized["invoiced_revenue_mtd"] = excluding_freight
+            normalized["invoiced_revenue_excludes_freight"] = True
     for press in (1, 2, 3):
         prefix = f"ff{press}_"
         filemaker_prefix = f"FF{press} "

@@ -118,7 +118,11 @@ def build_daily_dash_payload(production_result, orders_result=None, finance_resu
         clocked = sum(item.get("clocked_hours") or 0 for item in active)
         return (booked / clocked * 100) if clocked else None
 
-    invoiced = _latest_value(month_rows, "invoiced_revenue_mtd")
+    invoice_row = next(
+        (row for row in reversed(month_rows) if row.get("invoiced_revenue_mtd") is not None),
+        {},
+    )
+    invoiced = invoice_row.get("invoiced_revenue_mtd")
     if invoiced is None:
         invoiced = 0.0
     daily_invoice_target = get_daily_invoice_target() if daily_invoice_target is None else float(daily_invoice_target)
@@ -193,6 +197,7 @@ def build_daily_dash_payload(production_result, orders_result=None, finance_resu
         "generated_at": datetime.now().astimezone().isoformat(timespec="minutes"),
         "status": production_result.get("status"),
         "invoiced_revenue_mtd": invoiced,
+        "invoiced_revenue_excludes_freight": invoice_row.get("invoiced_revenue_excludes_freight", False),
         "monthly_invoice_target": target,
         "daily_invoice_target": daily_invoice_target,
         "invoice_target_pct": (invoiced / target * 100) if invoiced is not None and target else None,
@@ -303,7 +308,11 @@ def build_daily_dash_pdf(payload):
     date_label = datetime.strptime(payload["report_date"], "%Y-%m-%d").strftime("%A %-d %B %Y")
     story = [Table([[Paragraph("DAILY DASH", styles["DashTitle"]), Paragraph(date_label, styles["RightSmall"])]], colWidths=[doc.width*0.7,doc.width*0.3]), Spacer(1,2*mm)]
     cards = [
-        card("Invoiced revenue MTD", fmt(payload.get("invoiced_revenue_mtd"),"money"), "Target " + fmt(payload.get("monthly_invoice_target"),"money")),
+        card(
+            "Invoiced revenue MTD (excl. freight)" if payload.get("invoiced_revenue_excludes_freight") else "Invoiced revenue MTD",
+            fmt(payload.get("invoiced_revenue_mtd"), "money"),
+            "Target " + fmt(payload.get("monthly_invoice_target"), "money"),
+        ),
         card("Plant productivity MTD", fmt(payload.get("productivity_mtd"),"percent"), "Booked hours / clocked hours", PALE_GREEN),
         card("Labour % MTD", fmt(payload.get("labour_pct_mtd"),"percent"), "Target 24%", PALE_ORANGE),
         card("Current backlog", fmt(payload.get("backlog_weeks"), "decimal2"), "weeks", PALE_ORANGE),
