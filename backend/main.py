@@ -14606,6 +14606,69 @@ def has_incomplete_freight_data(order):
     return order_has_freight_data(order) and not has_complete_freight_data(order)
 
 
+FREIGHT_MOVEMENT_HEADERS = (
+    "Order", "Customer", "Status", "Arrival", "Dispatch",
+    "Incoming revenue", "Incoming cost", "Outgoing revenue", "Outgoing cost",
+)
+
+
+def freight_date_in_period(date, start, end):
+    return date is not None and (start is None or date >= start) and (end is None or date <= end)
+
+
+def freight_movement_rows(orders, start="", end=""):
+    start_date, end_date = parse_iso_date(start), parse_iso_date(end)
+    rows = []
+    for order in orders:
+        extra = order.get("extra") or {}
+        arrival, dispatch = freight_movement_dates(order)
+        incoming = freight_date_in_period(arrival, start_date, end_date)
+        outgoing = freight_date_in_period(dispatch, start_date, end_date)
+        rows.append((
+            extra.get("Orders::Order No") or extra.get("Order No") or "",
+            order.get("customer") or "",
+            extra.get("Orders::Status") or "",
+            arrival, dispatch,
+            *(parse_freight_value(extra.get(field)) if in_period else None
+              for field, in_period in zip(FREIGHT_FIELDS, (incoming, incoming, outgoing, outgoing))),
+        ))
+    return rows
+
+
+def freight_movement_totals(rows):
+    return [sum(row[index] or 0 for row in rows) for index in range(5, 9)]
+
+
+def freight_period_summary(orders, rows, start, end):
+    start_date, end_date = parse_iso_date(start), parse_iso_date(end)
+    arrivals = dispatches = 0
+    billed = 0.0
+    for order, row in zip(orders, rows):
+        arrivals += freight_date_in_period(row[3], start_date, end_date)
+        if freight_date_in_period(row[4], start_date, end_date):
+            dispatches += 1
+            extra = order.get("extra") or {}
+            billed += sum(parse_freight_value(extra.get(field)) or 0 for field in ("Incoming Freight", "Outgoing Freight"))
+    _, incoming_cost, _, outgoing_cost = freight_movement_totals(rows)
+    return [
+        ("Arrivals", arrivals, "Actual arrival date at NuMat."),
+        ("Dispatches", dispatches, "Actual dispatch date from NuMat."),
+        ("Estimated billed freight", billed, "Both freight charges counted by dispatch date."),
+        ("Incoming carrier cost", float(incoming_cost), "Counted by arrival date at NuMat."),
+        ("Estimated outgoing carrier cost", float(outgoing_cost), "Counted by dispatch date. Carrier invoices may fall in a later period."),
+    ]
+
+
+def freight_movement_dates(order):
+    extra = order.get("extra") or {}
+    dates = []
+    for field in ("Arrival Date", "Despatch_date"):
+        # FileMaker returns dispatch timestamps. Filter by their calendar day.
+        value = str(extra.get(field) or "").strip().split(maxsplit=1)
+        dates.append(parse_iso_date(value[0]) if value else None)
+    return tuple(dates)
+
+
 def filter_freight_orders(
     order_result,
     customers_by_key,
@@ -14616,6 +14679,7 @@ def filter_freight_orders(
     end="",
     complete_only=True,
     complete_freight_data_only=False,
+    movement_dates_only=False,
 ):
     customer_query = str(customer or "").strip().casefold()
     city_query = str(city or "").strip().casefold()
@@ -14640,6 +14704,13 @@ def filter_freight_orders(
             continue
         effective_state = str(customer_record.get("state") or get_order_state(order) or "").strip().upper()
         if state_query and effective_state != state_query:
+            continue
+        if movement_dates_only:
+            if any(
+                freight_date_in_period(date, start_date, end_date)
+                for date in freight_movement_dates(order)
+            ):
+                filtered_orders.append(order)
             continue
         order_date = parse_iso_date(order.get("order_date"))
         if start_date and (not order_date or order_date < start_date):
@@ -14963,6 +15034,28 @@ def get_freight_analysis_view(
         complete_freight_data_only=True,
     )
     freight_orders = [order for order in filtered_orders if order_has_freight_data(order)]
+    movement_orders = filter_freight_orders(
+        order_result, customers_by_key, customer=customer, city=city, state=state,
+        start=start, end=end, complete_only=False, movement_dates_only=True,
+    )
+    movement_rows = freight_movement_rows(movement_orders, start, end)
+    movement_summary = freight_period_summary(movement_orders, movement_rows, start, end)
+    movement_summary_html = "".join(
+        render_simple_summary_item(label, f"{value:,}" if isinstance(value, int) else format_currency(value))
+        for label, value, _ in movement_summary
+    )
+    movement_html_rows = []
+    for row in movement_rows:
+        cells = [
+            *(value or "—" for value in row[:3]),
+            *(date.strftime("%m/%d/%Y") if date else "—" for date in row[3:5]),
+            *(format_currency(amount) if amount is not None else "—" for amount in row[5:]),
+        ]
+        movement_html_rows.append("<tr>" + "".join(f"<td>{escape(str(cell))}</td>" for cell in cells) + "</tr>")
+    movement_table_body = "".join(movement_html_rows) or '<tr><td colspan="9">No arrivals or dispatches match the filters. Newly added dates require an order sync.</td></tr>'
+    movement_total_cells = "".join(
+        f"<td><strong>{format_currency(total)}</strong></td>" for total in freight_movement_totals(movement_rows)
+    )
 
     mat_cache = read_filemaker_mat_counts_cache()
     analysis = build_freight_analysis(
@@ -15221,6 +15314,18 @@ def get_freight_analysis_view(
                 gap: 5px 16px;
                 margin: 8px 2px 0;
             }}
+            .freight-movement-heading {{ flex-wrap: wrap; margin-bottom: 10px; }}
+            .freight-movement-heading .freight-export-button {{ margin-inline-start: auto; }}
+            .freight-movement-summary > div {{
+                justify-content: center;
+                gap: 8px;
+                padding: 12px 14px;
+            }}
+            .freight-movement-summary .label {{ font-size: .88rem; }}
+            .freight-movement-summary strong {{
+                font-size: clamp(1.2rem, 2vw, 1.7rem);
+                margin-top: 0;
+            }}
             .freight-inline-note {{
                 margin: 0;
                 padding: 0;
@@ -15370,6 +15475,7 @@ def get_freight_analysis_view(
             <button class="freight-tab" id="freight-overview-tab" type="button" role="tab" aria-selected="true" aria-controls="freight-overview">Overview</button>
             <button class="freight-tab" id="freight-breakdown-tab" type="button" role="tab" aria-selected="false" aria-controls="freight-breakdown">Customer breakdown</button>
             <button class="freight-tab" id="order-breakdown-tab" type="button" role="tab" aria-selected="false" aria-controls="order-breakdown">Order breakdown</button>
+            <button class="freight-tab" id="freight-movements-tab" type="button" role="tab" aria-selected="false" aria-controls="freight-movements">Freight movements</button>
             <button class="freight-tab" id="mat-breakdown-tab" type="button" role="tab" aria-selected="false" aria-controls="mat-breakdown">Mat breakdown</button>
         </div>
 
@@ -15454,6 +15560,23 @@ def get_freight_analysis_view(
             </div>
         </section>
 
+        <section class="panel freight-breakdown-panel freight-tab-panel" id="freight-movements" role="tabpanel" aria-labelledby="freight-movements-tab" hidden>
+            <div class="freight-breakdown-heading freight-movement-heading">
+                <h2>Monthly freight summary</h2>
+                <a class="button freight-export-button" href="/freight-movements-export.xlsx?{escape(export_query)}">Export to Excel</a>
+            </div>
+            <div class="summary customer-summary freight-summary-grid freight-movement-summary" style="--summary-columns: 5">{movement_summary_html}</div>
+            <p class="muted">Totals cover the selected dates and use recorded amounts. Billed freight includes both charges at dispatch. Incoming carrier cost uses arrival. Outgoing cost uses dispatch as an estimate and may appear on a later carrier invoice.</p>
+            <h3>Freight movements</h3>
+            <p class="muted">Incoming amounts count by arrival date. Outgoing amounts count by dispatch date. Both dates are shown when available.</p>
+            <div class="table-wrap">
+                <table class="freight-breakdown-table">
+                    <thead><tr>{''.join(f'<th>{escape(header)}</th>' for header in FREIGHT_MOVEMENT_HEADERS)}</tr></thead>
+                    <tbody>{movement_table_body}</tbody>
+                    <tfoot><tr><td colspan="5"><strong>Total</strong></td>{movement_total_cells}</tr></tfoot>
+                </table>
+            </div>
+        </section>
         <section class="panel freight-breakdown-panel freight-tab-panel" id="order-breakdown" role="tabpanel" aria-labelledby="order-breakdown-tab" hidden>
             <div class="freight-breakdown-heading">
                 <h2>Individual order freight breakdown</h2>
@@ -15506,6 +15629,7 @@ def get_freight_analysis_view(
                         'freight-overview': '#overview',
                         'freight-breakdown': '#breakdown',
                         'order-breakdown': '#order-breakdown',
+                        'freight-movements': '#freight-movements',
                         'mat-breakdown': '#mat-breakdown',
                     }};
                     history.replaceState(null, '', hashes[panelId] || '#overview');
@@ -15513,12 +15637,13 @@ def get_freight_analysis_view(
                 tabs.forEach(tab => tab.addEventListener('click', () => selectTab(tab)));
                 if (location.hash === '#breakdown') selectTab(document.getElementById('freight-breakdown-tab'));
                 if (location.hash === '#order-breakdown') selectTab(document.getElementById('order-breakdown-tab'));
+                if (location.hash === '#freight-movements') selectTab(document.getElementById('freight-movements-tab'));
                 if (location.hash === '#mat-breakdown') selectTab(document.getElementById('mat-breakdown-tab'));
 
                 const summaryValues = [...document.querySelectorAll('.freight-summary-grid strong')];
                 const fitSummaryValues = () => {{
                     summaryValues.forEach(value => {{
-                        value.style.fontSize = '1rem';
+                        value.style.removeProperty('font-size');
                         let size = parseFloat(getComputedStyle(value).fontSize);
                         while (value.scrollWidth > value.clientWidth + 1 && size > 11) {{
                             size -= 0.5;
@@ -15529,7 +15654,7 @@ def get_freight_analysis_view(
                 requestAnimationFrame(fitSummaryValues);
                 if ('ResizeObserver' in window) {{
                     const summaryResizeObserver = new ResizeObserver(() => requestAnimationFrame(fitSummaryValues));
-                    document.querySelectorAll('.freight-summary-group').forEach(group => summaryResizeObserver.observe(group));
+                    document.querySelectorAll('.freight-summary-group, .freight-movement-summary').forEach(group => summaryResizeObserver.observe(group));
                 }} else {{
                     window.addEventListener('resize', fitSummaryValues);
                 }}
@@ -16749,6 +16874,67 @@ def build_freight_job_detail_workbook(
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()
+
+
+@app.get("/freight-movements-export.xlsx")
+def export_freight_movements(customer: str = "", city: str = "", state: str = "", start: str = "", end: str = ""):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    if error := analysis_date_filter_error(start, end):
+        return PlainTextResponse(error, status_code=400)
+    master_data = fetch_filemaker_customer_data()
+    result = filter_order_result_to_customer_type(get_orders_for_analysis(), master_data)
+    if result.get("status") != "ok":
+        return PlainTextResponse("Order data is currently unavailable.", status_code=503)
+    orders = filter_freight_orders(
+        result, master_data.get("customers_by_key", {}), customer=customer, city=city, state=state,
+        start=start, end=end, complete_only=False, movement_dates_only=True,
+    )
+    rows = freight_movement_rows(orders, start, end)
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Freight movements"
+    summary = workbook.create_sheet("Monthly freight summary", 0)
+    workbook.active = 0
+    summary.append(["Monthly freight summary"])
+    summary.append(["From", format_analysis_date_input(start) or "Any date", "To", format_analysis_date_input(end) or "Any date"])
+    summary.append(["Measure", "Total", "Basis"])
+    for label, value, basis in freight_period_summary(orders, rows, start, end):
+        summary.append([label, value, basis])
+        if isinstance(value, float):
+            summary.cell(summary.max_row, 2).number_format = '$#,##0.00'
+    summary.append(["Totals use recorded amounts."])
+    for column, width in zip("ABC", (37, 16, 86)):
+        summary.column_dimensions[column].width = width
+    for cell in (*summary[1], *summary[3]):
+        cell.font = Font(bold=True)
+    sheet.append(FREIGHT_MOVEMENT_HEADERS)
+    for row in rows:
+        sheet.append(row)
+        for cell in sheet[sheet.max_row][:3]:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
+    sheet.auto_filter.ref = f"A1:I{sheet.max_row}"
+    sheet.append(["Total", None, None, None, None, *freight_movement_totals(rows)])
+    sheet.freeze_panes = "A2"
+    for column, width in zip("ABCDEFGHI", (14, 42, 16, 14, 14, 20, 20, 20, 20)):
+        sheet.column_dimensions[column].width = width
+    for cells in sheet.iter_rows(min_row=2):
+        for cell in cells[3:5]:
+            cell.number_format = "mm/dd/yyyy"
+        for cell in cells[5:]:
+            cell.number_format = '$#,##0.00'
+    for cell in (*sheet[1], *sheet[sheet.max_row]):
+        cell.font = Font(bold=True)
+    output = BytesIO()
+    workbook.save(output)
+    return Response(
+        content=output.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="freight-movements.xlsx"'},
+    )
 
 
 @app.get("/freight-analysis-export.xlsx")

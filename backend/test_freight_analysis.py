@@ -8,6 +8,19 @@ from openpyxl import load_workbook
 
 
 class FreightAnalysisTests(unittest.TestCase):
+    def test_dispatch_timestamp_on_last_day_counts_as_outgoing_only(self):
+        order = {"extra": {
+            "Arrival Date": "10/31/2026", "Despatch_date": "11/30/2026 15:45:00",
+            "Incoming Cost": 20, "Outgoing Cost": 30,
+        }}
+        start, end = "11/01/2026", "11/30/2026"
+        orders = main.filter_freight_orders(
+            {"orders": [order]}, {}, start=start, end=end,
+            complete_only=False, movement_dates_only=True,
+        )
+        self.assertEqual(orders, [order])
+        self.assertEqual(main.freight_movement_totals(main.freight_movement_rows(orders, start, end)), [0, 0, 0, 30])
+
     def test_analysis_date_filter_accepts_us_dates_and_rejects_invalid_ranges(self):
         orders = {"orders": [
             {"customer": "Before", "order_date": "2025-01-15", "extra": {"Orders::Status": "Complete"}},

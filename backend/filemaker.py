@@ -125,6 +125,8 @@ def get_extra_fields():
 
     for freight_field in (
         "Orders::Status",
+        "Arrival Date",
+        "Despatch_date",
         "Incoming Freight",
         "Incoming Cost",
         "Outgoing Freight",
