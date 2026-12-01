@@ -3,7 +3,7 @@ import base64
 import calendar as calendar_module
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 import hashlib
 from html import escape
@@ -19,6 +19,8 @@ import traceback
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import itsdangerous
+import requests
+import quickbooks
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.middleware.sessions import SessionMiddleware
@@ -6660,7 +6662,73 @@ def get_admin_settings_page(message: str = "", error: str = ""):
             </div>
         </section>
     """
-    return render_page(title="System Settings", body=body)
+    return render_page(title="System Settings", body=body + """
+        <p><a class="button secondary" href="/admin/integrations/quickbooks">QuickBooks sandbox</a></p>
+    """)
+
+
+@app.get("/admin/integrations/quickbooks")
+def quickbooks_settings():
+    if not can_manage_user_accounts(get_current_session_user()):
+        return Response(status_code=403)
+    body = "<h1>QuickBooks sandbox</h1>"
+    if all(quickbooks.settings()):
+        body += """
+            <p>Authorise a sandbox company to check whether Sales Focus can retrieve its accrual P&amp;L.</p>
+            <form method="post" action="/admin/integrations/quickbooks/connect">
+                <label>Start date <input type="date" name="start" required></label>
+                <label>End date <input type="date" name="end" required></label>
+                <button class="button" type="submit">Connect and test</button>
+            </form>
+        """
+    else:
+        body += "<p>Sandbox credentials and callback URL must be configured on the server.</p>"
+    return render_page(title="QuickBooks sandbox", body=body)
+
+
+@app.post("/admin/integrations/quickbooks/connect")
+def quickbooks_connect(request: Request, start: date = Form(...), end: date = Form(...)):
+    user = get_current_session_user()
+    if not can_manage_user_accounts(user):
+        return Response(status_code=403)
+    client_id, secret, callback = quickbooks.settings()
+    if not all((client_id, secret, callback)) or start > end:
+        return PlainTextResponse("Configure sandbox OAuth and choose a valid date range.", status_code=400)
+    state = secrets.token_urlsafe(32)
+    request.session["qbo_sandbox"] = {
+        "state": state, "user": user["username"], "expires": time.time() + 600,
+        "start": start.isoformat(), "end": end.isoformat(),
+    }
+    query = urlencode({
+        "client_id": client_id, "redirect_uri": callback, "response_type": "code",
+        "scope": "com.intuit.quickbooks.accounting", "state": state,
+    })
+    return RedirectResponse(f"{quickbooks.AUTHORIZE_URL}?{query}", status_code=303)
+
+
+@app.get(quickbooks.CALLBACK_PATH)
+def quickbooks_callback(request: Request, state: str = "", code: str = "", realmId: str = "", error: str = ""):
+    user = get_current_session_user()
+    if not can_manage_user_accounts(user):
+        return Response(status_code=403)
+    attempt = request.session.pop("qbo_sandbox", None)
+    if (not attempt or attempt["user"] != user["username"] or time.time() > attempt["expires"]
+            or not secrets.compare_digest(attempt["state"].encode(), state.encode())):
+        return PlainTextResponse("QuickBooks authorisation expired or did not match. Start again from Settings.", 400)
+    if error or not code or not re.fullmatch(r"[0-9]+", realmId):
+        return PlainTextResponse("QuickBooks authorisation was cancelled or incomplete.", 400)
+    try:
+        report = quickbooks.check_profit_and_loss(
+            code, realmId, date.fromisoformat(attempt["start"]), date.fromisoformat(attempt["end"]),
+        )
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return PlainTextResponse("QuickBooks sandbox test failed. Check app settings and sandbox access.", 502)
+    rows = len(report.get("Rows", {}).get("Row", []))
+    return render_page(
+        title="QuickBooks sandbox",
+        body=f'<h1>QuickBooks sandbox test passed</h1><p>Received an accrual P&amp;L with {rows} top-level sections.</p>'
+             '<p><a href="/admin/integrations/quickbooks">Back to QuickBooks sandbox</a></p>',
+    )
 
 
 @app.post("/admin-settings/daily-crm-report")
