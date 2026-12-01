@@ -15739,7 +15739,10 @@ def build_customer_analysis_rows(orders, companies, start, today, group):
 
 
 @app.get("/customer-analysis-view", response_class=HTMLResponse)
-def get_customer_analysis_view(group: str = "all", start: str = "", status: str = "", export: str = ""):
+def get_customer_analysis_view(
+    group: str = "all", start: str = "", status: str = "", export: str = "",
+    sort: str = "value", direction: str = "",
+):
     title = "Customer Location Coverage"
     today = get_analysis_today().date()
     parsed_start = parse_iso_date(start)
@@ -15759,6 +15762,27 @@ def get_customer_analysis_view(group: str = "all", start: str = "", status: str 
     statuses = ("Active", "Lost", "Never ordered")
     group_options = {key: meta["label"] for key, meta in ACTION_PLAN_GROUP_FILTERS.items()}
     visible_rows = [row for row in rows if status not in statuses or row["status"] == status]
+    columns = {
+        "name": "Location", "state": "State", "status": "Status",
+        "value": "Period value", "orders": "Period orders",
+        "lifetime": "Lifetime value", "last_order": "Last order",
+    }
+    descending_columns = {"value", "orders", "lifetime", "last_order"}
+    sort = sort if sort in columns else "value"
+    if direction not in {"asc", "desc"}:
+        direction = "desc" if sort in descending_columns else "asc"
+
+    def sort_value(row):
+        value = row[sort]
+        return value.casefold() if isinstance(value, str) else value
+
+    populated = [row for row in visible_rows if row[sort] not in (None, "")]
+    missing = [row for row in visible_rows if row[sort] in (None, "")]
+    visible_rows = sorted(populated, key=sort_value, reverse=direction == "desc") + missing
+    filters = {
+        "group": group, "start": start_date.isoformat(), "status": status,
+        "sort": sort, "direction": direction,
+    }
     metrics = [
         ("Locations", f"{len(rows):,}"),
         ("Period value", format_currency(sum(row["value"] for row in rows))),
@@ -15775,13 +15799,24 @@ def get_customer_analysis_view(group: str = "all", start: str = "", status: str 
         return Response(pdf, media_type="application/pdf", headers={
             "Content-Disposition": 'attachment; filename="customer-location-coverage.pdf"',
         })
-    export_query = escape(urlencode({
-        "group": group, "start": start_date.isoformat(), "status": status, "export": "pdf",
-    }))
+    export_query = escape(urlencode({**filters, "export": "pdf"}))
+    headers = []
+    for key, label in columns.items():
+        active = key == sort
+        next_direction = ("asc" if direction == "desc" else "desc") if active else (
+            "desc" if key in descending_columns else "asc"
+        )
+        query = urlencode({**filters, "sort": key, "direction": next_direction})
+        aria_sort = f' aria-sort="{"ascending" if direction == "asc" else "descending"}"' if active else ""
+        arrow = ("↑" if direction == "asc" else "↓") if active else "↕"
+        headers.append(
+            f'<th scope="col"{aria_sort}><a href="?{escape(query)}#customer-location-breakdown">'
+            f'{label} <span aria-hidden="true">{arrow}</span></a></th>'
+        )
     cards = []
     for label in statuses:
         selected = status == label
-        query = urlencode({"group": group, "start": start_date.isoformat(), "status": "" if selected else label})
+        query = urlencode({**filters, "status": "" if selected else label})
         href = escape(f"/customer-analysis-view?{query}#customer-location-breakdown")
         current = ' aria-current="true"' if selected else ""
         cards.append(
@@ -15866,6 +15901,8 @@ def get_customer_analysis_view(group: str = "all", start: str = "", status: str 
         <h2>Customer spend and location coverage</h2>
         <p class="muted mat-analysis-intro">Compare spend, order volume and customer status by group.</p>
         <form class="controls mat-filter-controls customer-analysis-filters" method="get" action="/customer-analysis-view">
+            <input type="hidden" name="sort" value="{sort}">
+            <input type="hidden" name="direction" value="{direction}">
             <label><span>Group</span><select name="group">{render_select_options(group_options, group)}</select></label>
             <label><span>Period start</span><input type="date" name="start" value="{start_date.isoformat()}" max="{today.isoformat()}"></label>
             <label><span>Location status</span><select name="status">{render_select_options(status_options, status)}</select></label>
@@ -15890,8 +15927,7 @@ def get_customer_analysis_view(group: str = "all", start: str = "", status: str 
         Never ordered means no dated order in the available history.
         Percentages use customer and prospect locations in the current directory for the selected group.</p>
         <div class="table-wrap tall-table"><table>
-            <thead><tr><th>Location</th><th>State</th><th>Status</th><th>Period value</th>
-            <th>Period orders</th><th>Lifetime value</th><th>Last order</th></tr></thead>
+            <thead><tr>{''.join(headers)}</tr></thead>
             <tbody>{''.join(table_rows) or '<tr><td colspan="7">No locations match these filters.</td></tr>'}</tbody>
         </table></div>
         </section>
