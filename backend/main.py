@@ -6667,7 +6667,7 @@ def get_admin_settings_page(message: str = "", error: str = ""):
     """)
 
 
-@app.get("/admin/integrations/quickbooks")
+@app.get("/admin/integrations/quickbooks", response_class=HTMLResponse)
 def quickbooks_settings():
     if not can_manage_user_accounts(get_current_session_user()):
         return Response(status_code=403)
@@ -6706,7 +6706,7 @@ def quickbooks_connect(request: Request, start: date = Form(...), end: date = Fo
     return RedirectResponse(f"{quickbooks.AUTHORIZE_URL}?{query}", status_code=303)
 
 
-@app.get(quickbooks.CALLBACK_PATH)
+@app.get(quickbooks.CALLBACK_PATH, response_class=HTMLResponse)
 def quickbooks_callback(request: Request, state: str = "", code: str = "", realmId: str = "", error: str = ""):
     user = get_current_session_user()
     if not can_manage_user_accounts(user):
