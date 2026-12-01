@@ -1,10 +1,11 @@
-"""Saved QuickBooks Online sandbox connection and P&L retrieval."""
+"""Saved QuickBooks Online connection and P&L retrieval."""
 
 from contextlib import closing
 from calendar import monthrange
 from datetime import date
 from decimal import Decimal
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -16,12 +17,31 @@ CALLBACK_PATH = "/admin/integrations/quickbooks/callback"
 AUTHORIZE_URL = "https://appcenter.intuit.com/connect/oauth2"
 TOKEN_URL = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer"
 SANDBOX_URL = "https://sandbox-quickbooks.api.intuit.com"
+PRODUCTION_URL = "https://quickbooks.api.intuit.com"
 STORE = Path(__file__).resolve().parent / "data" / ".quickbooks-sandbox.sqlite3"
+LOGGER = logging.getLogger("uvicorn.error").getChild("quickbooks")
+
+
+def _log_intuit_response(operation, response):
+    transaction_id = response.headers.get("intuit_tid")
+    if transaction_id:
+        level = logging.WARNING if response.status_code >= 400 else logging.INFO
+        LOGGER.log(level, "QuickBooks %s HTTP %d intuit_tid=%r",
+                   operation, response.status_code, transaction_id)
+
+
+def production():
+    return os.getenv("QBO_ENVIRONMENT", "").strip().lower() == "production"
+
+
+def store_path():
+    return STORE.with_name(".quickbooks-production.sqlite3") if production() else STORE
 
 
 def settings():
+    prefix = "QBO_PRODUCTION_" if production() else "QBO_SANDBOX_"
     return tuple(os.getenv(name, "").strip() for name in (
-        "QBO_SANDBOX_CLIENT_ID", "QBO_SANDBOX_CLIENT_SECRET", "QBO_SANDBOX_REDIRECT_URI",
+        prefix + "CLIENT_ID", prefix + "CLIENT_SECRET", prefix + "REDIRECT_URI",
     ))
 
 
@@ -32,17 +52,19 @@ def _tokens(data):
         headers={"Accept": "application/json"},
         data=data,
     )
+    _log_intuit_response(data["grant_type"], token_response)
     token_response.raise_for_status()
     return token_response.json()
 
 
 def _store():
-    fd = os.open(STORE, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    path = store_path()
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(fd, 0o600)
     finally:
         os.close(fd)
-    db = sqlite3.connect(STORE, timeout=20)
+    db = sqlite3.connect(path, timeout=20)
     try:
         db.execute("""
             CREATE TABLE IF NOT EXISTS connection (
@@ -58,6 +80,12 @@ def _store():
                 PRIMARY KEY (client_id, realm, month)
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS closed_month (
+                client_id TEXT NOT NULL, realm TEXT NOT NULL, month TEXT NOT NULL,
+                PRIMARY KEY (client_id, realm, month)
+            )
+        """)
     except sqlite3.Error:
         db.close()
         raise
@@ -65,7 +93,7 @@ def _store():
 
 
 def connected():
-    if not STORE.exists():
+    if not store_path().exists():
         return False
     with closing(_store()) as db:
         return db.execute(
@@ -109,20 +137,54 @@ def monthly_import(start: date, end: date):
     if not 1 <= count <= 12 or end.replace(day=1) > date.today().replace(day=1):
         raise ValueError("Choose up to 12 months, ending in the current month or earlier.")
     client_id, realm, access = _refresh_access()
+    with closing(_store()) as db:
+        closed = {row[0] for row in db.execute(
+            "SELECT month FROM closed_month WHERE client_id = ? AND realm = ?", (client_id, realm),
+        )}
     month = start.replace(day=1)
     reports = []
     for index in range(count):
-        last = month.replace(day=monthrange(month.year, month.month)[1])
-        report = _profit_and_loss(access, realm, month, last)
-        report_lines(report)  # Validate before replacing any saved month.
-        reports.append((client_id, realm, month.isoformat()[:7], json.dumps(report)))
+        key = month.isoformat()[:7]
+        if key not in closed:
+            last = month.replace(day=monthrange(month.year, month.month)[1])
+            report = _profit_and_loss(access, realm, month, last)
+            report_lines(report)
+            reports.append((client_id, realm, key, json.dumps(report)))
         if index + 1 < count:
             month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
     with closing(_store()) as db, db:
         db.executemany("""
             INSERT INTO monthly (client_id, realm, month, actual) VALUES (?, ?, ?, ?)
             ON CONFLICT(client_id, realm, month) DO UPDATE SET actual = excluded.actual
+            WHERE NOT EXISTS (SELECT 1 FROM closed_month AS c WHERE
+                c.client_id = excluded.client_id AND c.realm = excluded.realm AND c.month = excluded.month)
         """, reports)
+        return db.total_changes
+
+
+def cached_year(start_year):
+    if not connected():
+        return {}
+    with closing(_store()) as db:
+        return {month: (json.loads(actual), bool(closed)) for month, actual, closed in db.execute("""
+            SELECT m.month, m.actual, c.month IS NOT NULL
+            FROM monthly AS m JOIN connection USING(client_id, realm)
+            LEFT JOIN closed_month AS c USING(client_id, realm, month)
+            WHERE m.client_id = ? AND m.month BETWEEN ? AND ?
+        """, (settings()[0], f"{start_year:04d}-04", f"{start_year + 1:04d}-03"))}
+
+
+def set_month_closed(month, close):
+    with closing(_store()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        realm = _active_realm(db)
+        if not realm or not _month_record(db, month):
+            raise ValueError("Sync this month before closing it.")
+        key = (settings()[0], realm[0], month)
+        if close:
+            db.execute("INSERT OR IGNORE INTO closed_month VALUES (?, ?, ?)", key)
+        else:
+            db.execute("DELETE FROM closed_month WHERE client_id = ? AND realm = ? AND month = ?", key)
 
 
 def report_lines(report):
@@ -225,11 +287,12 @@ def update_month(month, action, account="", amount=""):
 
 def _profit_and_loss(token: str, realm: str, start: date, end: date):
     response = requests.get(
-        f"{SANDBOX_URL}/v3/company/{realm}/reports/ProfitAndLoss",
+        f"{PRODUCTION_URL if production() else SANDBOX_URL}/v3/company/{realm}/reports/ProfitAndLoss",
         headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
         params={"start_date": start.isoformat(), "end_date": end.isoformat(), "accounting_method": "Accrual"},
         timeout=20,
     )
+    _log_intuit_response("ProfitAndLoss", response)
     response.raise_for_status()
     report = response.json()
     if report.get("Header", {}).get("ReportName") != "ProfitAndLoss":

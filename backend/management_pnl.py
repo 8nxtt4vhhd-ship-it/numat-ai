@@ -1,0 +1,57 @@
+"""Numat's management P&L presentation, based on the workbook Summary."""
+
+from decimal import Decimal
+import re
+
+from quickbooks import report_lines
+
+
+GROUPS = {
+    "INCOME": "4006 4008 4007 4200.1",
+    "COST OF GOODS SOLD": "5050 5059 5100 5102",
+    "EQUIPMENT EXPENSE": "7010 7015 7020 7060 7761",
+    "PAYROLL COSTS": "5150 5151 6500 6710 7200",
+    "PREMISES EXPENSES": "6700 7000 7001 7050 7055 7400 7850",
+    "SALES & MARKETING EXPENSE": "6450 6100 6010 6451 6460 7600 7601 7650 7651 7660 7662 8950",
+    "OTHER EXPENSES": "6150 6200 6201 6600 6850 7100 7120 7350 6202 9940 7760",
+    "TAXES": "7300 9900 9910 9930",
+}
+FREIGHT = "5760 5765 5752"
+DIRECT_EXPENSE = "5200 6400 7800"
+HEADINGS = (
+    "INCOME", "COST OF GOODS SOLD", "FREIGHT", "5100 DIRECT LABOR", "DIRECT EXPENSE", "GP",
+    "EQUIPMENT EXPENSE", "PAYROLL COSTS", "PREMISES EXPENSES", "SALES & MARKETING EXPENSE",
+    "OTHER EXPENSES", "TAXES", "OVERHEAD TOTAL", "PROFIT BEFORE TAX", "PROFIT AFTER TAX",
+    "LABOUR", "LABOUR %",
+)
+KNOWN_CODES = {
+    code for codes in (*GROUPS.values(), FREIGHT, DIRECT_EXPENSE) for code in codes.split()
+}
+
+
+def summarize(report):
+    amounts = dict.fromkeys(KNOWN_CODES, Decimal(0))
+    unmapped = []
+    for _, label, value in report_lines(report).values():
+        match = re.match(r"^\s*(\d+(?:\.\d+)?)(?=\s|$|[-:])", label)
+        if match and match[1] in amounts:
+            amounts[match[1]] += Decimal(value)
+        else:
+            unmapped.append((label, Decimal(value)))
+
+    def total(codes):
+        return sum((amounts[code] for code in codes.split()), Decimal(0))
+
+    result = {heading: total(codes) for heading, codes in GROUPS.items()}
+    result["FREIGHT"] = -total(FREIGHT)
+    result["5100 DIRECT LABOR"] = result["LABOUR"] = amounts["5100"]
+    result["DIRECT EXPENSE"] = total(FREIGHT) + total(DIRECT_EXPENSE)
+    result["GP"] = result["INCOME"] - result["COST OF GOODS SOLD"] - result["DIRECT EXPENSE"]
+    result["OVERHEAD TOTAL"] = sum(result[heading] for heading in (
+        "EQUIPMENT EXPENSE", "PAYROLL COSTS", "PREMISES EXPENSES",
+        "SALES & MARKETING EXPENSE", "OTHER EXPENSES",
+    ))
+    result["PROFIT BEFORE TAX"] = result["GP"] - result["OVERHEAD TOTAL"]
+    result["PROFIT AFTER TAX"] = result["PROFIT BEFORE TAX"] - result["TAXES"]
+    result["LABOUR %"] = result["LABOUR"] / result["INCOME"] if result["INCOME"] else None
+    return result, unmapped

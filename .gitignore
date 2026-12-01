@@ -16,3 +16,4 @@ backend/data/*.csv
 backend/data/app_settings.json
 backend/data/management_checks.db*
 backend/data/.quickbooks-sandbox.sqlite3*
+backend/data/.quickbooks-production.sqlite3*
