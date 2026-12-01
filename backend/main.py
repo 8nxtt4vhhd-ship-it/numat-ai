@@ -12563,6 +12563,7 @@ def read_api_root():
         "customers_view": "/customers-view",
         "freight_analysis_view": "/freight-analysis-view",
         "mat_analysis_view": "/mat-analysis-view",
+        "customer_analysis_view": "/customer-analysis-view",
         "sample_data": "/sample-data",
         "customers_needing_attention_json": "/customers-needing-attention",
         "customers_needing_attention_view": "/customers-needing-attention-view",
@@ -15657,6 +15658,246 @@ def get_freight_analysis_view(
     return render_page(title="Freight Analysis", body=body, main_class="freight-analysis-main")
 
 
+def render_analysis_report_styles():
+    return """
+    <style>
+        main.mat-analysis-main { box-sizing:border-box; width:calc(100% - 32px); max-width:1440px; margin:auto; padding:0 16px; }
+        .mat-analysis-main > h1 { margin-bottom:9px; font-size:1.55rem; }
+        .mat-analysis-controls { padding:8px 12px; }
+        .mat-analysis-controls h2 { margin:0; font-size:.96rem; }
+        .mat-analysis-intro { margin:2px 0 6px; font-size:.7rem; }
+        .mat-filter-controls { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:6px; align-items:end; padding:0; border:0; background:transparent; }
+        .mat-filter-controls label { gap:3px; } .mat-filter-controls label span { font-size:.68rem; }
+        .mat-filter-controls input,.mat-filter-controls select,.mat-filter-controls button,.mat-filter-controls .button { box-sizing:border-box; width:100%; height:28px; min-height:28px; margin:0; padding:4px 7px; font-size:.74rem; }
+        .mat-filter-controls button,.mat-filter-controls .button { display:flex; align-items:center; justify-content:center; align-self:end; margin-top:0; }
+        .mat-summary { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:7px; margin:0 0 9px; }
+        .mat-summary > div {
+            display:flex;
+            flex-direction:column;
+            justify-content:space-between;
+            min-width:0;
+            min-height:88px;
+            padding:10px 11px 9px;
+            overflow:hidden;
+            border:1px solid var(--border);
+            border-top:3px solid var(--blue);
+            border-radius:12px;
+            background:#fff;
+            box-shadow:0 8px 18px rgba(31,42,55,.04);
+        }
+        .mat-summary .label { align-self:flex-start; font-size:.7rem; line-height:1.18; }
+        .mat-summary strong { display:block; align-self:flex-start; max-width:100%; margin-top:5px; font-size:1rem; line-height:1; letter-spacing:-.015em; white-space:nowrap; }
+        @media(max-width:1100px) { .mat-filter-controls, .mat-summary { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+        @media(max-width:760px) { .mat-filter-controls { grid-template-columns:1fr; } .mat-summary { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+    </style>
+    """
+
+
+def build_customer_analysis_rows(orders, companies, start, today, group):
+    cutoff_year = today.year - 2
+    cutoff_day = min(today.day, calendar_module.monthrange(cutoff_year, today.month)[1])
+    active_since = today.replace(year=cutoff_year, day=cutoff_day)
+    orders_by_key = defaultdict(list)
+    orders_by_name = defaultdict(list)
+    for order in orders:
+        key = str(get_order_primary_key(order)).strip()
+        if key:
+            orders_by_key[key].append(order)
+        else:
+            orders_by_name[str(order.get("customer") or "").strip().casefold()].append(order)
+
+    name_counts = Counter(str(record.get("company") or "").strip().casefold() for record in companies.values())
+    rows = []
+    for key, record in companies.items():
+        name = str(record.get("company") or "").strip()
+        if not name or str(record.get("type") or "").strip().casefold() not in {"customer", "prospect"}:
+            continue
+        history = list(orders_by_key.get(key, []))
+        if name_counts[name.casefold()] == 1:
+            history.extend(orders_by_name.get(name.casefold(), []))
+        if group != "all" and infer_customer_group_code(name, history, record) != group:
+            continue
+        dated_orders = []
+        for order in history:
+            order_date = parse_iso_date(order.get("order_date"))
+            if order_date and order_date.date() <= today:
+                dated_orders.append((order_date.date(), order))
+        period_orders = [order for date, order in dated_orders if date >= start]
+        value = sum_order_amounts(period_orders)
+        lifetime = sum_order_amounts([order for _, order in dated_orders])
+        last_order = max((date for date, _ in dated_orders), default=None)
+        if last_order is None:
+            status = "Never ordered"
+        else:
+            status = "Active" if last_order >= active_since else "Lost"
+        rows.append({
+            "name": name, "state": str(record.get("state") or ""), "status": status,
+            "value": value, "orders": len(period_orders), "lifetime": lifetime,
+            "last_order": last_order,
+        })
+    return sorted(rows, key=lambda row: (-row["value"], row["name"].casefold()))
+
+
+@app.get("/customer-analysis-view", response_class=HTMLResponse)
+def get_customer_analysis_view(group: str = "all", start: str = "", status: str = "", export: str = ""):
+    title = "Customer Location Coverage"
+    today = get_analysis_today().date()
+    parsed_start = parse_iso_date(start)
+    start_date = min(parsed_start.date(), today) if parsed_start else today - timedelta(days=364)
+    group = normalize_action_plan_group_filter(group)
+    orders = get_orders_for_analysis()
+    directory = fetch_filemaker_customer_data()
+    if orders.get("status") != "ok" or directory.get("status") != "ok":
+        return render_page(title=title, body="<p class='status error'>Customer and order data are required to calculate location coverage.</p>")
+    companies = {
+        str(record["primary_key"]).strip(): record
+        for record in directory.get("companies", [])
+        if record.get("primary_key")
+    } or directory.get("customers_by_key", {})
+    rows = build_customer_analysis_rows(orders["orders"], companies, start_date, today, group)
+    counts = Counter(row["status"] for row in rows)
+    statuses = ("Active", "Lost", "Never ordered")
+    group_options = {key: meta["label"] for key, meta in ACTION_PLAN_GROUP_FILTERS.items()}
+    visible_rows = [row for row in rows if status not in statuses or row["status"] == status]
+    metrics = [
+        ("Locations", f"{len(rows):,}"),
+        ("Period value", format_currency(sum(row["value"] for row in rows))),
+        ("Period orders", f'{sum(row["orders"] for row in rows):,}'),
+        *((label, f'{counts[label]:,} ({counts[label] / len(rows) if rows else 0:.1%})') for label in statuses),
+    ]
+    if export == "pdf":
+        from customer_analysis_pdf import build_customer_analysis_pdf
+
+        pdf = build_customer_analysis_pdf(
+            group_options[group], start_date, today, status if status in statuses else "",
+            metrics, visible_rows, format_currency,
+        )
+        return Response(pdf, media_type="application/pdf", headers={
+            "Content-Disposition": 'attachment; filename="customer-location-coverage.pdf"',
+        })
+    export_query = escape(urlencode({
+        "group": group, "start": start_date.isoformat(), "status": status, "export": "pdf",
+    }))
+    cards = []
+    for label in statuses:
+        selected = status == label
+        query = urlencode({"group": group, "start": start_date.isoformat(), "status": "" if selected else label})
+        href = escape(f"/customer-analysis-view?{query}#customer-location-breakdown")
+        current = ' aria-current="true"' if selected else ""
+        cards.append(
+            f'<div><a class="customer-status-tile" href="{href}"{current}>'
+            f'<span class="label">{label}</span><strong>{counts[label]:,} '
+            f'({counts[label] / len(rows) if rows else 0:.1%})</strong></a></div>'
+        )
+    table_rows = []
+    for row in visible_rows:
+        href = "/customer-view?" + urlencode({"customer": row["name"]})
+        last = row["last_order"].strftime("%m/%d/%Y") if row["last_order"] else "—"
+        table_rows.append(f"""
+            <tr><td><a href="{escape(href)}">{escape(row["name"])}</a></td>
+            <td>{escape(row["state"])}</td><td>{row["status"]}</td>
+            <td>{format_currency(row["value"])}</td><td>{row["orders"]:,}</td>
+            <td>{format_currency(row["lifetime"])}</td><td>{last}</td></tr>
+        """)
+    status_options = {"": "All statuses", **{label: label for label in statuses}}
+    return render_page(title=title, main_class="mat-analysis-main", body=f"""
+        {render_analysis_report_styles()}
+        <style>
+            .customer-analysis-filters {{ grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr)); }}
+            .customer-analysis-filter-actions {{
+                display:grid;
+                grid-column:1 / -1;
+                grid-template-columns:repeat(3,minmax(0,1fr));
+                gap:6px;
+            }}
+            @media(min-width:820px) {{
+                .customer-analysis-filters {{ grid-template-columns:repeat(6,minmax(0,1fr)); }}
+                .customer-analysis-filter-actions {{ grid-column:span 3; }}
+            }}
+            .customer-analysis-summary {{
+                grid-template-columns:repeat(6,minmax(0,1fr));
+                margin-top:9px;
+            }}
+            .customer-analysis-summary > div {{
+                justify-content:center;
+                gap:6px;
+                min-height:72px;
+                padding:10px 12px;
+            }}
+            .customer-analysis-summary .label {{ font-size:.85rem; }}
+            .customer-analysis-summary > div:has(.customer-status-tile) {{ padding:0; }}
+            .customer-status-tile {{
+                display:flex;
+                flex:1;
+                flex-direction:column;
+                justify-content:center;
+                gap:6px;
+                padding:10px 12px;
+                color:inherit;
+                text-decoration:none;
+            }}
+            .customer-status-tile:hover,
+            .customer-status-tile:focus-visible {{
+                background:var(--accent-soft);
+            }}
+            .customer-status-tile[aria-current="true"] {{
+                background:var(--blue);
+                color:#fff;
+            }}
+            .customer-status-tile[aria-current="true"] .label {{ color:inherit; }}
+            .customer-analysis-active-filter {{ color:var(--blue); font-weight:700; }}
+            .customer-status-tile:focus-visible {{ outline:2px solid var(--blue); outline-offset:-3px; }}
+            .customer-analysis-summary strong {{
+                margin-top:0;
+                font-size:clamp(1.05rem,1.65vw,1.45rem);
+                line-height:1.15;
+                white-space:normal;
+            }}
+            @media(max-width:960px) {{
+                .customer-analysis-summary {{ grid-template-columns:repeat(3,minmax(0,1fr)); }}
+            }}
+            @media(max-width:540px) {{
+                .customer-analysis-summary {{ grid-template-columns:repeat(2,minmax(0,1fr)); }}
+            }}
+        </style>
+        {render_data_availability_banner(orders, directory)}
+        <section class="panel mat-analysis-controls">
+        <span class="home-focus-inline-kicker">Current position</span>
+        <h2>Customer spend and location coverage</h2>
+        <p class="muted mat-analysis-intro">Compare spend, order volume and customer status by group.</p>
+        <form class="controls mat-filter-controls customer-analysis-filters" method="get" action="/customer-analysis-view">
+            <label><span>Group</span><select name="group">{render_select_options(group_options, group)}</select></label>
+            <label><span>Period start</span><input type="date" name="start" value="{start_date.isoformat()}" max="{today.isoformat()}"></label>
+            <label><span>Location status</span><select name="status">{render_select_options(status_options, status)}</select></label>
+            <div class="customer-analysis-filter-actions">
+                <button type="submit">Apply filters</button>
+                <a class="button secondary" href="/customer-analysis-view">Reset</a>
+                <a class="button secondary" href="/customer-analysis-view?{export_query}">Export PDF</a>
+            </div>
+        </form>
+        </section>
+        <div class="summary mat-summary customer-analysis-summary">
+            <div><span class="label">Locations</span><strong>{len(rows):,}</strong></div>
+            <div><span class="label">Period value</span><strong>{format_currency(sum(row["value"] for row in rows))}</strong></div>
+            <div><span class="label">Period orders</span><strong>{sum(row["orders"] for row in rows):,}</strong></div>
+            {''.join(cards)}
+        </div>
+        <section class="panel mat-analysis-controls" id="customer-location-breakdown">
+        <h2>Location breakdown</h2>
+        {f'<p class="mat-analysis-intro customer-analysis-active-filter">Filtered to {escape(status)} locations</p>' if status in statuses else ''}
+        <p class="muted mat-analysis-intro">The spend period ends {today:%m/%d/%Y}.
+        Active locations ordered in the last 24 months. Lost locations last ordered more than 24 months ago.
+        Never ordered means no dated order in the available history.
+        Percentages use customer and prospect locations in the current directory for the selected group.</p>
+        <div class="table-wrap tall-table"><table>
+            <thead><tr><th>Location</th><th>State</th><th>Status</th><th>Period value</th>
+            <th>Period orders</th><th>Lifetime value</th><th>Last order</th></tr></thead>
+            <tbody>{''.join(table_rows) or '<tr><td colspan="7">No locations match these filters.</td></tr>'}</tbody>
+        </table></div>
+        </section>
+    """)
+
+
 @app.get("/mat-analysis-view", response_class=HTMLResponse)
 def get_mat_analysis_view(
     customer: str = "",
@@ -15838,36 +16079,11 @@ def get_mat_analysis_view(
     )
 
     body = f"""
+    {render_analysis_report_styles()}
     <style>
-        main.mat-analysis-main {{ box-sizing:border-box; width:calc(100% - 32px); max-width:1440px; margin:auto; padding:0 16px; }}
-        .mat-analysis-main > h1 {{ margin-bottom:9px; font-size:1.55rem; }}
-        .mat-analysis-controls {{ padding:8px 12px; }}
-        .mat-analysis-controls h2 {{ margin:0; font-size:.96rem; }}
-        .mat-analysis-intro {{ margin:2px 0 6px; font-size:.7rem; }}
-        .mat-filter-controls {{ display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:6px; align-items:end; padding:0; border:0; background:transparent; }}
-        .mat-filter-controls label {{ gap:3px; }} .mat-filter-controls label span {{ font-size:.68rem; }}
-        .mat-filter-controls input,.mat-filter-controls select,.mat-filter-controls button,.mat-filter-controls .button {{ box-sizing:border-box; width:100%; height:28px; min-height:28px; margin:0; padding:4px 7px; font-size:.74rem; }}
-        .mat-filter-controls button,.mat-filter-controls .button {{ display:flex; align-items:center; justify-content:center; align-self:end; margin-top:0; }}
         .mat-tabs {{ display:flex; gap:4px; width:fit-content; margin:8px 0 6px; padding:3px; border:1px solid var(--border); border-radius:10px; background:rgba(255,255,255,.72); }}
         .mat-tab {{ min-height:29px; padding:5px 13px; border:0; border-radius:7px; background:transparent; color:var(--muted); font-size:.7rem; font-weight:700; box-shadow:none; }}
         .mat-tab[aria-selected="true"] {{ background:var(--blue); color:#fff; }} .mat-tab-panel[hidden] {{ display:none!important; }}
-        .mat-summary {{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:7px; margin:0 0 9px; }}
-        .mat-summary > div {{
-            display:flex;
-            flex-direction:column;
-            justify-content:space-between;
-            min-width:0;
-            min-height:88px;
-            padding:10px 11px 9px;
-            overflow:hidden;
-            border:1px solid var(--border);
-            border-top:3px solid var(--blue);
-            border-radius:12px;
-            background:#fff;
-            box-shadow:0 8px 18px rgba(31,42,55,.04);
-        }}
-        .mat-summary .label {{ align-self:flex-start; font-size:.7rem; line-height:1.18; }}
-        .mat-summary strong {{ display:block; align-self:flex-start; max-width:100%; margin-top:5px; font-size:1rem; line-height:1; letter-spacing:-.015em; white-space:nowrap; }}
         .mat-visual-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }}
         .mat-chart-panel {{ padding:12px 14px; }} .mat-chart-panel h2 {{ margin:0 0 9px; font-size:1rem; }}
         .mat-chart-row {{ display:grid; grid-template-columns:70px minmax(90px,1fr) 78px; align-items:center; gap:8px; margin:7px 0; font-size:.72rem; }}
@@ -31126,6 +31342,7 @@ def render_global_nav(title):
             ("Insights", "/insights-view"),
             ("Freight Analysis", "/freight-analysis-view"),
             ("Mat Analysis", "/mat-analysis-view"),
+            ("Customer Location Coverage", "/customer-analysis-view"),
             ("AI Analysis", "/ai-analysis-view"),
             ("Ask The Data", "/ask-data-view"),
         ]),
@@ -31139,7 +31356,7 @@ def render_global_nav(title):
     module_title_aliases = {
         "sales": {"Home", "Action Plan", "Calendar", "CRM Activities", "Outreach Prep"},
         "customers": {"Customers", "Orders", "Contacts", "Customer Map", "Strategic Contacts", "Organisation View", "Dismissed Customers"},
-        "analysis": {"Insights", "Freight Analysis", "Mat Analysis", "AI Analysis", "Ask The Data"},
+        "analysis": {"Insights", "Freight Analysis", "Mat Analysis", "Customer Location Coverage", "AI Analysis", "Ask The Data"},
         "management": {"Weekly KPI Dashboard", "Production Analysis", "Plant Productivity Calculation", "Overbooked Operator Days", "Meeting History", "Meeting Record", "Action History", "Promised Orders", "Priority 1 Customers"},
     }
     active_module = ""
