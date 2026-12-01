@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 from threading import Lock, Thread
 import time
 import traceback
@@ -6668,17 +6669,21 @@ def get_admin_settings_page(message: str = "", error: str = ""):
 
 
 @app.get("/admin/integrations/quickbooks", response_class=HTMLResponse)
-def quickbooks_settings():
+def quickbooks_settings(request: Request):
     if not can_manage_user_accounts(get_current_session_user()):
         return Response(status_code=403)
     body = "<h1>QuickBooks sandbox</h1>"
     if all(quickbooks.settings()):
-        body += """
-            <p>Authorise a sandbox company to check whether Sales Focus can retrieve its accrual P&amp;L.</p>
+        saved = quickbooks.connected()
+        csrf = request.session.setdefault("qbo_form_token", secrets.token_urlsafe(32))
+        body += f"""
+            <p>{'Sandbox connection saved.' if saved else 'Authorise a sandbox company to get started.'}</p>
             <form method="post" action="/admin/integrations/quickbooks/connect">
+                <input type="hidden" name="form_token" value="{escape(csrf)}">
                 <label>Start date <input type="date" name="start" required></label>
                 <label>End date <input type="date" name="end" required></label>
-                <button class="button" type="submit">Connect and test</button>
+                {'<button class="button" formaction="/admin/integrations/quickbooks/refresh">Refresh P&amp;L</button>' if saved else ''}
+                <button class="button" type="submit">{'Reauthorise in Intuit' if saved else 'Connect and test'}</button>
             </form>
         """
     else:
@@ -6687,9 +6692,9 @@ def quickbooks_settings():
 
 
 @app.post("/admin/integrations/quickbooks/connect")
-def quickbooks_connect(request: Request, start: date = Form(...), end: date = Form(...)):
+def quickbooks_connect(request: Request, start: date = Form(...), end: date = Form(...), form_token: str = Form(...)):
     user = get_current_session_user()
-    if not can_manage_user_accounts(user):
+    if not can_manage_user_accounts(user) or not form_token or form_token != request.session.get("qbo_form_token"):
         return Response(status_code=403)
     client_id, secret, callback = quickbooks.settings()
     if not all((client_id, secret, callback)) or start > end:
@@ -6718,15 +6723,33 @@ def quickbooks_callback(request: Request, state: str = "", code: str = "", realm
     if error or not code or not re.fullmatch(r"[0-9]+", realmId):
         return PlainTextResponse("QuickBooks authorisation was cancelled or incomplete.", 400)
     try:
-        report = quickbooks.check_profit_and_loss(
+        report = quickbooks.connect_and_check(
             code, realmId, date.fromisoformat(attempt["start"]), date.fromisoformat(attempt["end"]),
         )
-    except (requests.RequestException, ValueError, KeyError, TypeError):
+    except (requests.RequestException, ValueError, KeyError, TypeError, sqlite3.Error, OSError):
         return PlainTextResponse("QuickBooks sandbox test failed. Check app settings and sandbox access.", 502)
+    return quickbooks_report_result(report, "QuickBooks sandbox connection saved")
+
+
+@app.post("/admin/integrations/quickbooks/refresh", response_class=HTMLResponse)
+def quickbooks_refresh(request: Request, start: date = Form(...), end: date = Form(...), form_token: str = Form(...)):
+    if (not can_manage_user_accounts(get_current_session_user())
+            or not form_token or form_token != request.session.get("qbo_form_token")):
+        return Response(status_code=403)
+    if start > end or not all(quickbooks.settings()):
+        return PlainTextResponse("Configure sandbox OAuth and choose a valid date range.", 400)
+    try:
+        report = quickbooks.refresh_profit_and_loss(start, end)
+    except (requests.RequestException, ValueError, KeyError, TypeError, sqlite3.Error, OSError):
+        return PlainTextResponse("QuickBooks refresh failed. Return to Settings to retry or reauthorise.", 502)
+    return quickbooks_report_result(report, "QuickBooks P&L refreshed")
+
+
+def quickbooks_report_result(report, heading):
     rows = len(report.get("Rows", {}).get("Row", []))
     return render_page(
         title="QuickBooks sandbox",
-        body=f'<h1>QuickBooks sandbox test passed</h1><p>Received an accrual P&amp;L with {rows} top-level sections.</p>'
+        body=f'<h1>{escape(heading)}</h1><p>Received an accrual P&amp;L with {rows} top-level sections.</p>'
              '<p><a href="/admin/integrations/quickbooks">Back to QuickBooks sandbox</a></p>',
     )
 
