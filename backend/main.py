@@ -4,6 +4,7 @@ import calendar as calendar_module
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
 import hashlib
 from html import escape
@@ -6664,7 +6665,8 @@ def get_admin_settings_page(message: str = "", error: str = ""):
         </section>
     """
     return render_page(title="System Settings", body=body + """
-        <p><a class="button secondary" href="/admin/integrations/quickbooks">QuickBooks sandbox</a></p>
+        <p><a class="button secondary" href="/admin/integrations/quickbooks">QuickBooks sandbox</a>
+        <a class="button secondary" href="/admin/integrations/quickbooks/monthly">Monthly P&amp;L</a></p>
     """)
 
 
@@ -6752,6 +6754,118 @@ def quickbooks_report_result(report, heading):
         body=f'<h1>{escape(heading)}</h1><p>Received an accrual P&amp;L with {rows} top-level sections.</p>'
              '<p><a href="/admin/integrations/quickbooks">Back to QuickBooks sandbox</a></p>',
     )
+
+
+QBO_MONTHLY = "/admin/integrations/quickbooks/monthly"
+
+
+def qbo_month_date(value):
+    parsed = date.fromisoformat(value + "-01")
+    if parsed.isoformat()[:7] != value:
+        raise ValueError("Choose a valid month.")
+    return parsed
+
+
+@app.get(QBO_MONTHLY, response_class=HTMLResponse)
+def qbo_monthly_page(request: Request, month: str = ""):
+    if not can_manage_user_accounts(get_current_session_user()):
+        return Response(status_code=403)
+    csrf = request.session.setdefault("qbo_form_token", secrets.token_urlsafe(32))
+    hidden = f'<input type="hidden" name="form_token" value="{escape(csrf)}">'
+    months = quickbooks.months()
+    month_links = " ".join(f'<a href="{QBO_MONTHLY}?month={item}">{item}</a>' for item in months)
+    body = f"""<h1>Monthly P&amp;L · QuickBooks sandbox</h1>
+        <p><a href="/admin/integrations/quickbooks">QuickBooks connection settings</a></p>
+        <form method="post" action="{QBO_MONTHLY}/import">{hidden}
+            <label>First month <input type="month" name="first" required></label>
+            <label>Last month <input type="month" name="last" required></label>
+            <button class="button" type="submit">Import months</button>
+        </form>
+        <p>Import up to 12 months at a time. Repeat for earlier years.</p>
+        <p>{month_links or "No saved months yet."}</p>"""
+    if not month and months:
+        month = months[0]
+    if month:
+        if month not in months:
+            return PlainTextResponse("Import this month first.", 404)
+        actual, estimates, flash, final, prior, currency = quickbooks.month_view(month)
+        final_lines = quickbooks.report_lines(final) if final is not None else actual
+        draft = flash if flash is not None else {} if final is not None else {
+            key: [section, label, estimates.get(key, value)]
+            for key, (section, label, value) in actual.items()
+        }
+        form = hidden + f'<input type="hidden" name="month" value="{month}">'
+        update = f'{QBO_MONTHLY}/update'
+        def money(value):
+            return f"{Decimal(value):,.2f}" if value is not None else "—"
+
+        def delta(current, reference):
+            return money(Decimal(current or "0") - Decimal(reference or "0"))
+
+        empty = ("", "", None)
+        rows = []
+        keys = dict.fromkeys([*actual, *draft, *final_lines, *(prior or {}), *estimates])
+        for key in keys:
+            group, label, _ = actual.get(key) or draft.get(key) or final_lines.get(key) or (prior or {}).get(key) or ("", key, None)
+            imported = actual.get(key, empty)[2]
+            flashed = draft.get(key, empty)[2]
+            closed = final_lines.get(key, empty)[2]
+            year_ago = (prior or {}).get(key, empty)[2]
+            flash_cell = money(flashed)
+            if flash is None and final is None and (key in actual or key in estimates):
+                flash_cell += f"""<form method="post" action="{update}">{form}
+                    <input type="hidden" name="account" value="{escape(key)}">
+                    <input type="number" step="0.01" name="amount" aria-label="Estimate for {escape(label)}"
+                           placeholder="Use imported" value="{escape(estimates.get(key, ''))}">
+                    <button name="action" value="estimate">Save</button></form>"""
+            change = delta(closed, flashed) if flash is not None and (closed is not None or flashed is not None) else "—"
+            yoy = delta(closed, year_ago) if prior is not None and (closed is not None or year_ago is not None) else "—"
+            rows.append(f"<tr><td>{escape(group)}</td><td>{escape(label)}</td><td>{money(imported)}</td>"
+                        f"<td>{flash_cell}</td><td>{money(closed)}</td><td>{change}</td><td>{money(year_ago)}</td><td>{yoy}</td></tr>")
+        body += f"""<h2>{month} {escape(currency)}</h2>
+            <p>{'Flash issued.' if flash is not None else 'No Flash issued.' if final is not None else 'Flash draft. Leave an estimate blank to use QuickBooks.'}
+            {' Final figures saved.' if final is not None else ' Refresh the month after close before saving Final.'}</p>
+            <form method="post" action="{update}">{form}
+                {'<button class="button" name="action" value="issue">Issue Flash</button>' if flash is None and final is None else ''}
+                {'<button class="button" name="action" value="final">Save Final</button>' if final is None else ''}
+            </form>
+            <div style="overflow:auto"><table><thead><tr><th>Section</th><th>Account</th><th>Latest import</th>
+            <th>Flash</th><th>{'Final' if final is not None else 'Latest actual'}</th><th>Actual vs Flash</th>
+            <th>Prior year</th><th>Year-on-year change</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>"""
+    return render_page(title="Monthly P&L", body=body)
+
+
+def qbo_monthly_allowed(request, form_token):
+    return (can_manage_user_accounts(get_current_session_user()) and form_token
+            and secrets.compare_digest(form_token.encode(), request.session.get("qbo_form_token", "").encode()))
+
+
+@app.post(QBO_MONTHLY + "/import")
+def qbo_monthly_import(request: Request, first: str = Form(...), last: str = Form(...), form_token: str = Form(...)):
+    if not qbo_monthly_allowed(request, form_token):
+        return Response(status_code=403)
+    try:
+        quickbooks.monthly_import(qbo_month_date(first), qbo_month_date(last))
+    except (ValueError, InvalidOperation) as exc:
+        return PlainTextResponse(f"Monthly import rejected: {exc}", 400)
+    except (requests.RequestException, TypeError, KeyError, sqlite3.Error, OSError):
+        return PlainTextResponse("Monthly import failed. Check the sandbox connection and retry.", 502)
+    return RedirectResponse(f"{QBO_MONTHLY}?month={last}", 303)
+
+
+@app.post(QBO_MONTHLY + "/update")
+def qbo_monthly_update(request: Request, month: str = Form(...), action: str = Form(...),
+                       form_token: str = Form(...), account: str = Form(""), amount: str = Form("")):
+    if not qbo_monthly_allowed(request, form_token):
+        return Response(status_code=403)
+    try:
+        qbo_month_date(month)
+        quickbooks.update_month(month, action, account, amount)
+    except ValueError as exc:
+        return PlainTextResponse(str(exc), 400)
+    except InvalidOperation:
+        return PlainTextResponse("Enter a valid estimate with up to two decimal places.", 400)
+    return RedirectResponse(f"{QBO_MONTHLY}?month={month}", 303)
 
 
 @app.post("/admin-settings/daily-crm-report")

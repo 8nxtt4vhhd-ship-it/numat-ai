@@ -1,7 +1,10 @@
 """Saved QuickBooks Online sandbox connection and P&L retrieval."""
 
 from contextlib import closing
+from calendar import monthrange
 from datetime import date
+from decimal import Decimal
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -47,6 +50,14 @@ def _store():
                 client_id TEXT NOT NULL, realm TEXT NOT NULL, refresh_token TEXT NOT NULL
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS monthly (
+                client_id TEXT NOT NULL, realm TEXT NOT NULL, month TEXT NOT NULL,
+                actual TEXT NOT NULL, estimates TEXT NOT NULL DEFAULT '{}',
+                issued TEXT, final TEXT,
+                PRIMARY KEY (client_id, realm, month)
+            )
+        """)
     except sqlite3.Error:
         db.close()
         raise
@@ -73,6 +84,11 @@ def connect_and_check(code: str, realm: str, start: date, end: date):
 
 
 def refresh_profit_and_loss(start: date, end: date):
+    _, realm, token = _refresh_access()
+    return _profit_and_loss(token, realm, start, end)
+
+
+def _refresh_access():
     # Serialize refreshes so overlapping requests cannot use stale rotated tokens.
     with closing(_store()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -85,7 +101,126 @@ def refresh_profit_and_loss(start: date, end: date):
         tokens = _tokens({"grant_type": "refresh_token", "refresh_token": refresh_token})
         db.execute("UPDATE connection SET refresh_token = ? WHERE id = 1", (tokens["refresh_token"],))
     # Commit the rotated token before fetching the report, which can fail independently.
-    return _profit_and_loss(tokens["access_token"], realm, start, end)
+    return settings()[0], realm, tokens["access_token"]
+
+
+def monthly_import(start: date, end: date):
+    count = (end.year - start.year) * 12 + end.month - start.month + 1
+    if not 1 <= count <= 12 or end.replace(day=1) > date.today().replace(day=1):
+        raise ValueError("Choose up to 12 months, ending in the current month or earlier.")
+    client_id, realm, access = _refresh_access()
+    month = start.replace(day=1)
+    reports = []
+    for index in range(count):
+        last = month.replace(day=monthrange(month.year, month.month)[1])
+        report = _profit_and_loss(access, realm, month, last)
+        report_lines(report)  # Validate before replacing any saved month.
+        reports.append((client_id, realm, month.isoformat()[:7], json.dumps(report)))
+        if index + 1 < count:
+            month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
+    with closing(_store()) as db, db:
+        db.executemany("""
+            INSERT INTO monthly (client_id, realm, month, actual) VALUES (?, ?, ?, ?)
+            ON CONFLICT(client_id, realm, month) DO UPDATE SET actual = excluded.actual
+        """, reports)
+
+
+def report_lines(report):
+    """Account detail only. Headers and subtotals must not be counted as accounts."""
+    lines = {}
+
+    def visit(rows, section=""):
+        for row in rows:
+            if row.get("type") == "Section":
+                heading = row.get("Header", {}).get("ColData", [{}])[0].get("value", "")
+                visit(row.get("Rows", {}).get("Row", []), heading or section)
+            elif row.get("type") == "Data":
+                label, amount = row["ColData"][:2]
+                account = label.get("id")
+                if not account:
+                    if not amount.get("value"):
+                        continue
+                    raise ValueError("QuickBooks returned an account line without an ID.")
+                if account in lines:
+                    raise ValueError("QuickBooks returned duplicate account lines.")
+                value = Decimal(amount.get("value") or "0")
+                if not value.is_finite():
+                    raise ValueError("QuickBooks returned an invalid amount.")
+                lines[account] = [section, label["value"], str(value)]
+
+    visit(report.get("Rows", {}).get("Row", []))
+    return lines
+
+
+def _active_realm(db):
+    return db.execute("SELECT realm FROM connection WHERE client_id = ?", (settings()[0],)).fetchone()
+
+
+def months():
+    if not connected():
+        return []
+    with closing(_store()) as db:
+        return [row[0] for row in db.execute("""
+            SELECT month FROM monthly WHERE client_id = ? AND realm = (
+                SELECT realm FROM connection WHERE client_id = ?
+            ) ORDER BY month DESC
+        """, (settings()[0], settings()[0]))]
+
+
+def _month_record(db, month):
+    return db.execute("""
+        SELECT actual, estimates, issued, final FROM monthly WHERE client_id = ? AND realm = (
+            SELECT realm FROM connection WHERE client_id = ?
+        ) AND month = ?
+    """, (settings()[0], settings()[0], month)).fetchone()
+
+
+def month_view(month):
+    previous = f"{int(month[:4]) - 1:04d}{month[4:]}"
+    with closing(_store()) as db:
+        record = _month_record(db, month)
+        prior = _month_record(db, previous)
+    if not record:
+        raise ValueError("Import this month first.")
+    actual, estimates, issued, final = map(lambda v: json.loads(v) if v is not None else None, record)
+    return (report_lines(actual), estimates, issued, final,
+            (report_lines(json.loads(prior[3] or prior[0])) if prior else None),
+            actual.get("Header", {}).get("Currency", ""))
+
+
+def update_month(month, action, account="", amount=""):
+    with closing(_store()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        record = _month_record(db, month)
+        realm = _active_realm(db)
+        if not record or not realm:
+            raise ValueError("Import this month first.")
+        actual, estimates, issued, final = record
+        lines = report_lines(json.loads(actual))
+        estimates = json.loads(estimates)
+        key = (settings()[0], realm[0], month)
+        where = " WHERE client_id = ? AND realm = ? AND month = ?"
+        if action == "estimate" and issued is None and final is None and account:
+            if amount.strip():
+                if account not in lines:
+                    raise ValueError("This account is no longer in the latest import.")
+                value = Decimal(amount)
+                if not value.is_finite() or abs(value) >= 10**15 or value != value.quantize(Decimal("0.01")):
+                    raise ValueError("Enter a valid amount with up to two decimal places.")
+                estimates[account] = str(value)
+            else:
+                estimates.pop(account, None)
+            db.execute("UPDATE monthly SET estimates = ?" + where, (json.dumps(estimates), *key))
+        elif action == "issue" and issued is None and final is None:
+            if not estimates.keys() <= lines.keys():
+                raise ValueError("Clear estimates for accounts missing from the latest import before issuing.")
+            flash = {account: [section, label, estimates.get(account, value)]
+                     for account, (section, label, value) in lines.items()}
+            db.execute("UPDATE monthly SET issued = ?" + where, (json.dumps(flash), *key))
+        elif action == "final" and final is None:
+            db.execute("UPDATE monthly SET final = ?" + where, (actual, *key))
+        else:
+            raise ValueError("This action is unavailable for the current month status.")
 
 
 def _profit_and_loss(token: str, realm: str, start: date, end: date):
