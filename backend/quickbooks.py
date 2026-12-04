@@ -350,7 +350,9 @@ def final_snapshot(month, action="", field="", value="", revision="", validate_r
             "SELECT snapshot FROM flash_snapshot WHERE client_id = ? AND realm = ? AND month = ?", key,
         ).fetchone()
         flash = json.loads(flash_row[0]) if flash_row else None
-        if flash and (not flash["issued"] or flash["currency"] != currency):
+        if flash and not flash["issued"]:
+            flash = flash.get("previous_issue")
+        if flash and flash["currency"] != currency:
             flash = None
         if flash:
             flash = {field: flash[field] for field in ("report", "estimates", "mappings")}
@@ -411,9 +413,16 @@ def change_flash(month, action, field="", value="", validate_report=None):
         if not row:
             raise ValueError("Create this month's Flash first.")
         snapshot = json.loads(row[0])
-        if snapshot["issued"]:
+        if action == "reopen":
+            if not snapshot["issued"]:
+                raise ValueError("This Flash is already open for editing.")
+            snapshot["previous_issue"] = {
+                field: snapshot[field] for field in ("report", "mappings", "estimates", "currency")
+            }
+            snapshot["issued"] = False
+        elif snapshot["issued"]:
             raise ValueError("The issued Flash is locked.")
-        if action == "estimate":
+        elif action == "estimate":
             if field not in report_lines(snapshot["report"]):
                 raise ValueError("This account is outside the snapshot.")
             if value.strip():
