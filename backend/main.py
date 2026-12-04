@@ -7151,6 +7151,10 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
                          + tile_period("YTD", year_value, year_share, year_previous, year_variance)
                          + "</div></div>")
         cost_of_sales, (freight, freight_averages), overheads, bridge = management_pnl.flash_insights(snapshot)
+        commentary = management_pnl.flash_commentary(snapshot, results, ytd, prior_ytd, bridge)
+        commentary_panel = ('<section class="flash-commentary"><h3>Performance summary</h3>'
+                            + "".join(f'<p><strong>{heading}</strong> {escape(paragraph)}</p>'
+                                      for heading, paragraph in commentary) + "</section>")
         movements = bridge or []
         magnitude = max((abs(change) for _, change in movements), default=Decimal(0))
         bars = []
@@ -7231,20 +7235,13 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
                     f'<strong>{tile_money(amount) if amount is not None else "Unavailable"}</strong></li>'
                 )
             comparison_cards.append(f'<section><h3>{label}</h3><ul>{"".join(chart_rows)}</ul></section>')
-        report_rows, history_rows = [], []
+        report_rows = []
         for heading, _, estimate, share, comparisons, yoy, rolling in results:
-            note = snapshot["notes"].get(heading, "")
-            notes = escape(note) if issued else editor(
-                "note", heading, note, f'aria-label="Notes for {escape(heading)}" maxlength="2000"',
-            )
             highlight = "flash-total" if heading in {"GP", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"} else ""
             numbers = (f'<td class="flash-value">{cell(estimate)}</td>'
                        f'<td>{cell(comparisons[0])}</td>')
             report_rows.append(f'<tr class="{highlight}"><th scope="row">{escape(heading)}</th>{numbers}'
-                               f'<td>{cell(share, True)}</td><td>{cell(yoy, True)}</td><td>{cell(rolling, True)}</td>'
-                               f'<td class="flash-note">{notes}</td></tr>')
-            history_rows.append(f'<tr><th scope="row">{escape(heading)}</th>'
-                                + "".join(f'<td>{cell(value)}</td>' for value in comparisons) + "</tr>")
+                               f'<td>{cell(share, True)}</td><td>{cell(yoy, True)}</td><td>{cell(rolling, True)}</td></tr>')
         account_panel = ""
         if not issued:
             accounts = []
@@ -7263,19 +7260,16 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
                                   '<button name="action" value="issue">Issue Flash</button></form>')
         body += f"""<section class="panel flash-report"><div class="flash-period"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
         <span class="flash-status">{'Issued · locked' if issued else 'Draft'}</span>
-        <span>Figures in {escape(snapshot["currency"]) or "report currency"}</span></div>
-        <div class="flash-kpis">{''.join(cards)}</div>{graphic}
+        <span>Figures in {escape(snapshot["currency"]) or "report currency"}</span>
+        <a class="button secondary flash-export" href="{url}/pdf?month={month}">Export PDF</a></div>
+        <div class="flash-kpis">{''.join(cards)}</div>{commentary_panel}{graphic}
         {account_panel}
         <h3 class="flash-detail-title">Reporting detail</h3>
         <div class="flash-scroll flash-report-detail"><table><thead><tr><th>Reporting line</th>
-          <th>Flash</th><th>Prior year</th><th>% of sales</th><th>YoY variance</th><th>Vs 12-month avg.</th><th>Notes</th>
+          <th>Flash</th><th>Prior year</th><th>% of sales</th><th>YoY variance</th><th>Vs 12-month avg.</th>
           </tr></thead><tbody>{''.join(report_rows)}</tbody></table></div>
-        <details class="flash-disclosure" open><summary>Three-year comparison</summary>
-          <div class="flash-history-charts">{"".join(comparison_cards)}</div>
-          <details class="flash-disclosure"><summary>All reporting lines by year</summary>
-          <div class="flash-scroll"><table><thead><tr><th>Reporting line</th><th>Prior year</th>
-          <th>2 years ago</th><th>3 years ago</th></tr></thead><tbody>{''.join(history_rows)}</tbody></table></div>
-          </details></details>{issue}</section>"""
+        <div class="flash-history-charts" role="group" aria-label="Three-year comparison">{"".join(comparison_cards)}</div>
+        {issue}</section>"""
     body += """<style>
         main.flash-main {max-width:1680px}
         .flash-header {display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap;padding:12px 16px}
@@ -7291,6 +7285,7 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         .flash-main .flash-controls select {width:142px}
         .flash-period {display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;margin-bottom:8px}
         .flash-period span {color:var(--muted);font-size:13px}
+        .flash-period .flash-export {margin-left:auto;width:auto;min-height:0;padding:5px 10px}
         .flash-period .flash-status {border-radius:99px;padding:2px 8px;background:var(--surface-inset);font-weight:700}
         .flash-kpis {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:10px;margin:12px 0}
         .flash-kpi {padding:10px 14px;border:1px solid var(--border);border-top:3px solid var(--blue);border-radius:8px;background:var(--surface)}
@@ -7310,6 +7305,10 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         @media (max-width:760px) {.flash-insights {grid-template-columns:1fr}}
         .flash-insights > section {min-width:0;border:1px solid var(--border);border-radius:10px;padding:12px 14px}
         .flash-insights h3,.flash-detail-title {margin:0 0 4px;font-size:1rem}
+        .flash-commentary {padding:12px 14px;border:1px solid var(--border);border-left:3px solid var(--blue);border-radius:8px}
+        .flash-commentary h3 {margin:0 0 7px;font-size:1rem}
+        .flash-commentary p {margin:5px 0;max-width:110ch}
+        .flash-commentary p strong {display:block}
         .flash-insights p {margin:0 0 9px;color:var(--muted);font-size:13px}
         .flash-insight-list {list-style:none;margin:0;padding:0}
         .flash-insight-list li,.flash-insights .flash-bridge-total {display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 10px;border-top:1px solid var(--border);padding:5px 0;font-size:13px}
@@ -7336,7 +7335,6 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         .flash-report-detail td {font-size:.875rem}
         .flash-report-detail .flash-value {font-weight:700;background:var(--surface-inset)}
         .flash-report-detail tr.flash-total > * {background:var(--blue);color:white;font-weight:700}
-        .flash-report-detail td.flash-note {text-align:left;white-space:normal;min-width:8rem;max-width:22rem;overflow-wrap:anywhere}
         .flash-edit {flex-wrap:nowrap;align-items:center;gap:5px;margin:0}
         .flash-main .flash-edit input,.flash-main .flash-edit button {
           box-sizing:border-box;height:27px;min-height:27px;margin:0;padding:2px 7px;font-size:12px;line-height:1.2
@@ -7349,6 +7347,26 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         .flash-scroll td {text-align:right;font-variant-numeric:tabular-nums}
     </style>"""
     return render_page(title="Management Accounts · Flash", body=body, show_title=False, main_class="flash-main")
+
+
+@app.get(MANAGEMENT_ACCOUNTS + "/flash/pdf")
+def management_flash_pdf(month: str):
+    if not can_manage_user_accounts(get_current_session_user()):
+        return Response(status_code=403)
+    try:
+        qbo_month_date(month)
+    except ValueError:
+        return PlainTextResponse("Choose a valid Flash month.", 400)
+    snapshot = quickbooks.flash_snapshot(month)
+    if snapshot is None:
+        return PlainTextResponse("Create this month's Flash before exporting.", 404)
+    from management_flash_pdf import flash_pdf
+
+    return Response(
+        flash_pdf(snapshot), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="numat-flash-{month}.pdf"',
+                 "Cache-Control": "private, no-store"},
+    )
 
 
 @app.post(MANAGEMENT_ACCOUNTS + "/flash")

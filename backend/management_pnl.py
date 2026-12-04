@@ -18,6 +18,7 @@ GROUPS = {
 }
 FREIGHT = "5760 5765 5752"
 DIRECT_EXPENSE = "5200 6400 7800"
+ANNUAL_POSTING_CODES = {"5102", "5151", "6202"}
 HEADINGS = (
     "INCOME", "COST OF GOODS SOLD", "FREIGHT", "5100 DIRECT LABOR", "DIRECT EXPENSE", "GP",
     "EQUIPMENT EXPENSE", "PAYROLL COSTS", "PREMISES EXPENSES", "SALES & MARKETING EXPENSE",
@@ -151,6 +152,8 @@ def flash_insights(snapshot):
             accounts.update(period)
         moves = []
         for key, (code, label, _) in accounts.items():
+            if code in ANNUAL_POSTING_CODES:
+                continue
             if code not in codes and code not in headings:
                 continue
             value = current_accounts.get(key, ("", "", Decimal(0)))[2]
@@ -192,3 +195,48 @@ def flash_insights(snapshot):
         movements(overheads, " ".join(GROUPS[group] for group in overheads)),
         bridge,
     )
+
+
+def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date, bridge):
+    """Summarize the verified figures without inferring causes from ledger data."""
+    current = {row[0]: row[2] for row in rows}
+    previous = {row[0]: row[4][0] for row in rows}
+    currency = snapshot["currency"]
+    symbol = {"USD": "$", "GBP": "£", "EUR": "€"}.get(currency, f"{currency} " if currency else "")
+
+    def money(value):
+        return f"{'-' if value < 0 else ''}{symbol}{abs(value):,.0f}"
+
+    def comparison(value, baseline):
+        change = value - baseline
+        if not change:
+            return "unchanged"
+        direction = "up" if change > 0 else "down"
+        return f"{direction} {money(abs(change))}"
+
+    def results(actual, prior):
+        sales, gross, net = (actual[key] for key in ("INCOME", "GP", "PROFIT AFTER TAX"))
+        margin = f" with a gross margin of {gross / sales:.1%}" if sales else ""
+        net_label = "net profit" if net >= 0 else "net loss"
+        output = f"Sales were {money(sales)}{margin} and {net_label} was {money(abs(net))}."
+        if prior and prior["INCOME"] is not None and prior["PROFIT AFTER TAX"] is not None:
+            sales_change = comparison(sales, prior["INCOME"])
+            net_change = comparison(net, prior["PROFIT AFTER TAX"])
+            output += f" Against the same period last year, sales were {sales_change} and the net result was {net_change}."
+        else:
+            output += " The matching prior-year figures are unavailable."
+        return output
+
+    ytd_text = (results(year_to_date, previous_year_to_date) if year_to_date is not None else
+                "YTD figures are unavailable because one or more months in the financial year have not been synced.")
+    month_text = results(current, previous)
+    if bridge:
+        increases = [(label, change) for label, change in bridge if change > 0]
+        decreases = [(label, change) for label, change in bridge if change < 0]
+        if increases:
+            label, change = max(increases, key=lambda item: item[1])
+            month_text += f" The largest positive contribution was {label.lower()} at {money(change)}."
+        if decreases:
+            label, change = min(decreases, key=lambda item: item[1])
+            month_text += f" The largest drag was {label.lower()} at {money(abs(change))}."
+    return (("Year to date", ytd_text), ("Current month", month_text))
