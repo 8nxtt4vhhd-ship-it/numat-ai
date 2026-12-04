@@ -7270,12 +7270,12 @@ def management_period_page(request, year, month, kind, estimate=""):
                 )
                 anchor = flash_estimate_anchor(account)
                 accounts.append(f'<tr id="{anchor}"><th scope="row">{escape(label)}</th><td>{escape(group)}</td>'
-                                f'<td>{cell(amount)}</td><td>{cell(average)}</td><td>{edit}</td></tr>')
+                                f'<td>{cell(average)}</td><td>{cell(amount)}</td><td>{edit}</td></tr>')
             account_panel = f"""<details class="flash-disclosure" {"open" if estimate else ""}><summary>Account estimates</summary>
               <p>Enter a replacement amount and save. Clear it to use the snapshot figure.
               A dash in Snapshot means no amount was posted.</p>
               <div class="flash-scroll"><table><thead><tr><th>Account</th><th>QuickBooks section</th>
-              <th>Snapshot</th><th>Prior 12-month average</th><th>Estimate</th></tr></thead>
+              <th>Prior 12-month average</th><th>Snapshot</th><th>Estimate</th></tr></thead>
               <tbody>{''.join(accounts)}</tbody></table></div></details>"""
         comparison_panel = ""
         unmapped = []
