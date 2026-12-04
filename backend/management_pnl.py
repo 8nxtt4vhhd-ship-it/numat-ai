@@ -30,11 +30,12 @@ KNOWN_CODES = {
 MAPPING_HEADINGS = (*GROUPS, "FREIGHT", "DIRECT EXPENSE")
 
 
-def summarize(report, detail=None, mappings=None):
+def summarize(report, detail=None, mappings=None, estimates=None):
     amounts = dict.fromkeys(KNOWN_CODES, Decimal(0))
     extra = dict.fromkeys(MAPPING_HEADINGS, Decimal(0))
     unmapped = []
     for account_id, (_, label, value) in report_lines(report).items():
+        value = Decimal((estimates or {}).get(account_id, value))
         match = re.match(r"^\s*(\d+(?:\.\d+)?)(?=\s|$|[-:])", label)
         if match and match[1] in amounts:
             amounts[match[1]] += Decimal(value)
@@ -68,3 +69,37 @@ def summarize(report, detail=None, mappings=None):
     result["PROFIT AFTER TAX"] = result["PROFIT BEFORE TAX"] - result["TAXES"]
     result["LABOUR %"] = result["LABOUR"] / result["INCOME"] if result["INCOME"] else None
     return result, unmapped
+
+
+FLASH_HEADINGS = HEADINGS[:11] + ("OVERHEAD TOTAL", "PROFIT BEFORE TAX", "TAXES", "PROFIT AFTER TAX")
+FLASH_SALES_SHARE = {
+    "COST OF GOODS SOLD", "FREIGHT", "5100 DIRECT LABOR", "DIRECT EXPENSE", "GP",
+    "OVERHEAD TOTAL", "PROFIT BEFORE TAX", "PROFIT AFTER TAX",
+}
+FLASH_ABSOLUTE_YOY = {"FREIGHT", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"}
+
+
+def flash_rows(snapshot):
+    report, mappings = snapshot["report"], snapshot["mappings"]
+    original, _ = summarize(report, mappings=mappings)
+    flash, _ = summarize(report, mappings=mappings, estimates=snapshot["estimates"])
+    history = {key: summarize(value, mappings=mappings)[0]
+               for key, value in snapshot["history"].items()}
+    year, month = map(int, snapshot["month"].split("-"))
+    prior = [history.get(f"{year - offset:04d}-{month:02d}") for offset in (1, 2, 3)]
+    index = 12 * year + month - 1
+    trailing = [history.get(f"{step // 12:04d}-{step % 12 + 1:02d}")
+                for step in range(index - 12, index)]
+    rows = []
+    for heading in FLASH_HEADINGS:
+        value = flash[heading]
+        comparisons = [period[heading] if period is not None else None for period in prior]
+        previous = comparisons[0]
+        average = sum(period[heading] for period in trailing) / 12 if all(p is not None for p in trailing) else None
+        sales_share = value / flash["INCOME"] if heading in FLASH_SALES_SHARE and flash["INCOME"] else None
+        yoy = None
+        if previous and heading != "TAXES":
+            yoy = (value - previous) / (abs(previous) if heading in FLASH_ABSOLUTE_YOY else previous)
+        rolling = (value - average) / abs(average) if average and heading != "TAXES" else None
+        rows.append((heading, original[heading], value, sales_share, comparisons, yoy, rolling))
+    return rows

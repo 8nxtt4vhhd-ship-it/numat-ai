@@ -6919,6 +6919,7 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
             ("Profit &amp; Loss", "", not manage_months), ("Month status", "&amp;tab=months", manage_months)
         )
     )
+    tab_links += f'<a href="{MANAGEMENT_ACCOUNTS}/flash?year={year}">Flash</a>'
     sync_button_state = "" if connected else "disabled"
     sync_message = f'<p role="status">{escape(message)}</p>' if message else ""
     sync_tab = '<input type="hidden" name="return_tab" value="months">' if manage_months else ""
@@ -7053,6 +7054,130 @@ def management_accounts_sync(request: Request, year: int = Form(...), form_token
     except (requests.RequestException, ValueError, InvalidOperation, TypeError, KeyError, sqlite3.Error, OSError):
         return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?{urlencode(dict(query, failed='true'))}", 303)
     return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?{urlencode(dict(query, synced=count))}", 303)
+
+
+@app.get(MANAGEMENT_ACCOUNTS + "/flash", response_class=HTMLResponse)
+def management_flash_page(request: Request, year: int = 0, month: str = ""):
+    if not can_manage_user_accounts(get_current_session_user()):
+        return Response(status_code=403)
+    year = year or management_year()
+    if not 1900 <= year <= management_year():
+        return PlainTextResponse("Choose a valid financial year.", 400)
+    url = MANAGEMENT_ACCOUNTS + "/flash"
+    token = request.session.setdefault("qbo_form_token", secrets.token_urlsafe(32))
+    months = [key for key in quickbooks.months() if f"{year:04d}-04" <= key <= f"{year + 1:04d}-03"]
+    if month and month not in months:
+        return PlainTextResponse("Sync this month on the P&L first.", 404)
+    default_month = next((key for key in months if key < date.today().isoformat()[:7]), "")
+    month = month or default_month or (months[0] if months else "")
+    terms = "".join(f'<option value="{key}"{" selected" if key == month else ""}>{qbo_month_date(key):%B %Y}</option>'
+                    for key in months)
+    years = "".join(f'<option value="{item}"{" selected" if item == year else ""}>{item}–{item + 1}</option>'
+                    for item in range(management_year(), MANAGEMENT_FIRST_YEAR - 1, -1))
+    form = (f'<input type="hidden" name="form_token" value="{escape(token)}">'
+            f'<input type="hidden" name="month" value="{month}">')
+    body = f"""<section class="panel"><h1>Management Accounts</h1>
+        <nav class="flash-tabs" aria-label="Management Accounts">
+            <a href="{MANAGEMENT_ACCOUNTS}?year={year}">Profit &amp; Loss</a>
+            <a href="{MANAGEMENT_ACCOUNTS}?year={year}&amp;tab=months">Month status</a>
+            <a href="{url}?year={year}" aria-current="page">Flash</a>
+        </nav>
+        <div class="flash-controls">
+          <form method="get" action="{url}"><label>Financial year <select name="year">{years}</select></label>
+            <button type="submit">View year</button></form>
+          <form method="get" action="{url}"><input type="hidden" name="year" value="{year}">
+            <label>Month <select name="month" {"disabled" if not months else ""}>{terms}</select></label>
+            <button type="submit" {"disabled" if not months else ""}>View month</button></form>
+        </div></section>"""
+    if not month:
+        body += "<p>Sync a month in Profit &amp; Loss or Month status to start a Flash.</p>"
+    elif (snapshot := quickbooks.flash_snapshot(month)) is None:
+        body += f"""<section class="panel"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
+            <p>Create a draft from the saved P&amp;L to start entering estimates.</p>
+            <form method="post" action="{url}">{form}<button name="action" value="create">Create Flash snapshot</button></form></section>"""
+    else:
+        issued = snapshot["issued"]
+
+        def cell(value, percent=False):
+            if value is None:
+                return "—"
+            return f"{value:.1%}" if percent else f"{value:,.2f}"
+
+        def editor(action, key, entry, label):
+            return (f'<form class="flash-edit" method="post" action="{url}">{form}'
+                    f'<input type="hidden" name="field" value="{escape(key)}">'
+                    f'<input name="value" {label} value="{escape(entry, quote=True)}">'
+                    f'<button name="action" value="{action}">Save</button></form>')
+
+        report_rows = []
+        for heading, original, estimate, share, comparisons, yoy, rolling in management_pnl.flash_rows(snapshot):
+            note = snapshot["notes"].get(heading, "")
+            notes = escape(note) if issued else editor(
+                "note", heading, note, f'aria-label="Notes for {escape(heading)}" maxlength="2000"',
+            )
+            numbers = "".join(f"<td>{cell(value)}</td>" for value in (original, estimate, *comparisons))
+            report_rows.append(f'<tr><th scope="row">{escape(heading)}</th>{numbers}'
+                               f'<td>{cell(share, True)}</td><td>{cell(yoy, True)}</td><td>{cell(rolling, True)}</td>'
+                               f'<td>{notes}</td></tr>')
+        accounts = []
+        for account, (group, label, amount) in quickbooks.report_lines(snapshot["report"]).items():
+            estimate = snapshot["estimates"].get(account, "")
+            edit = (cell(Decimal(estimate)) if estimate else "—") if issued else editor(
+                "estimate", account, estimate, f'type="number" step="0.01" aria-label="Estimate for {escape(label)}"',
+            )
+            accounts.append(f'<tr><th scope="row">{escape(label)}</th><td>{escape(group)}</td>'
+                            f'<td>{cell(Decimal(amount))}</td><td>{edit}</td></tr>')
+        issue = "" if issued else (f'<form method="post" action="{url}">{form}'
+                                  '<button name="action" value="issue">Issue Flash</button></form>')
+        body += f"""<section class="panel"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
+        <p>{'Issued · locked' if issued else 'Draft'} · {escape(snapshot["currency"])}
+          · A dash indicates an unavailable or inapplicable comparison.</p>
+        <details {"open" if not issued else ""}><summary>Account estimates</summary>
+          {'<p>Enter a replacement amount and save. Clear the field to use the snapshot figure.</p>' if not issued else ''}
+          <div class="flash-scroll"><table><thead><tr><th>Account</th><th>QuickBooks section</th>
+          <th>Snapshot</th><th>Estimate</th></tr></thead><tbody>{''.join(accounts)}</tbody></table></div></details>
+        <div class="flash-scroll"><table><thead><tr><th>Reporting line</th><th>P&amp;L snapshot</th>
+          <th>Flash</th><th>Prior year</th><th>2 years ago</th><th>3 years ago</th>
+          <th>% of sales</th><th>YoY variance</th><th>Vs prior 12-month average</th><th>Notes</th>
+          </tr></thead><tbody>{''.join(report_rows)}</tbody></table></div>{issue}</section>"""
+    body += """<style>
+        main.flash-main {max-width:1680px}
+        .flash-tabs,.flash-controls,.flash-edit {display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+        .flash-tabs a {padding:6px 10px;text-decoration:none}
+        .flash-tabs [aria-current=page] {border-bottom:2px solid var(--blue);font-weight:700}
+        .flash-controls form {display:flex;align-items:end;gap:8px}
+        .flash-controls select,.flash-main button,.flash-edit input {width:auto;min-height:0}
+        .flash-edit {flex-wrap:nowrap}
+        .flash-edit input {min-width:0;width:11rem}
+        .flash-main button {padding:5px 10px}
+        .flash-scroll {overflow:auto;margin:12px 0}
+        .flash-scroll th,.flash-scroll td {padding:5px 8px;white-space:nowrap}
+        .flash-scroll td {text-align:right;font-variant-numeric:tabular-nums}
+    </style>"""
+    return render_page(title="Management Accounts · Flash", body=body, show_title=False, main_class="flash-main")
+
+
+@app.post(MANAGEMENT_ACCOUNTS + "/flash")
+def management_flash_update(request: Request, month: str = Form(...), action: str = Form(...),
+                            form_token: str = Form(...), field: str = Form(""), value: str = Form("")):
+    if not qbo_monthly_allowed(request, form_token):
+        return Response(status_code=403)
+    try:
+        period = qbo_month_date(month)
+        if period > date.today() or (action == "note" and field not in management_pnl.FLASH_HEADINGS):
+            raise ValueError("Choose a valid Flash month and reporting line.")
+
+        def validate_report(report, mappings):
+            if management_pnl.summarize(report, mappings=mappings)[1]:
+                raise ValueError("Map this month's remaining accounts on the P&L before creating a Flash.")
+
+        quickbooks.change_flash(month, action, field, value, validate_report)
+    except InvalidOperation:
+        return PlainTextResponse("Enter a valid amount with up to two decimal places.", 400)
+    except ValueError as exc:
+        return PlainTextResponse(str(exc), 400)
+    year = period.year - (period.month < 4)
+    return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}/flash?{urlencode(dict(year=year, month=month))}", 303)
 
 
 @app.post(MANAGEMENT_ACCOUNTS + "/map")

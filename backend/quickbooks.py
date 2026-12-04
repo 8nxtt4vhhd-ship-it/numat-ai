@@ -92,6 +92,12 @@ def _store():
                 PRIMARY KEY (client_id, realm, account)
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS flash_snapshot (
+                client_id TEXT NOT NULL, realm TEXT NOT NULL, month TEXT NOT NULL, snapshot TEXT NOT NULL,
+                PRIMARY KEY (client_id, realm, month)
+            )
+        """)
     except sqlite3.Error:
         db.close()
         raise
@@ -274,6 +280,89 @@ def _month_record(db, month):
             SELECT realm FROM connection WHERE client_id = ?
         ) AND month = ?
     """, (settings()[0], settings()[0], month)).fetchone()
+
+
+def _flash_history(db, client_id, realm, month, currency):
+    first = f"{int(month[:4]) - 3:04d}{month[4:]}"
+    history = {}
+    for key, raw in db.execute("""
+        SELECT month, actual FROM monthly
+        WHERE client_id = ? AND realm = ? AND month >= ? AND month < ?
+    """, (client_id, realm, first, month)):
+        report = json.loads(raw)
+        if report.get("Header", {}).get("Currency", "") == currency:
+            history[key] = report
+    return history
+
+
+def flash_snapshot(month):
+    if not connected():
+        return None
+    with closing(_store()) as db:
+        realm = _active_realm(db)
+        if not realm:
+            return None
+        key = (settings()[0], realm[0], month)
+        row = db.execute(
+            "SELECT snapshot FROM flash_snapshot WHERE client_id = ? AND realm = ? AND month = ?", key,
+        ).fetchone()
+        if not row:
+            return None
+        snapshot = json.loads(row[0])
+        if not snapshot["issued"]:
+            snapshot["history"] = _flash_history(db, *key, snapshot["currency"])
+        return snapshot
+
+
+def change_flash(month, action, field="", value="", validate_report=None):
+    with closing(_store()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        realm = _active_realm(db)
+        if not realm:
+            raise ValueError("Connect QuickBooks before creating a Flash.")
+        key = (settings()[0], realm[0], month)
+        row = db.execute(
+            "SELECT snapshot FROM flash_snapshot WHERE client_id = ? AND realm = ? AND month = ?", key,
+        ).fetchone()
+        if action == "create":
+            actual = _month_record(db, month)
+            if row or not actual:
+                raise ValueError("This month already has a Flash or has not been synced.")
+            report = json.loads(actual[0])
+            mappings = dict(db.execute(
+                "SELECT account, heading FROM account_mapping WHERE client_id = ? AND realm = ?", key[:2],
+            ))
+            validate_report(report, mappings)
+            snapshot = dict(month=month, report=report, mappings=mappings, estimates={}, notes={},
+                            currency=report.get("Header", {}).get("Currency", ""), issued=False)
+            db.execute("INSERT INTO flash_snapshot VALUES (?, ?, ?, ?)", (*key, json.dumps(snapshot)))
+            return
+        if not row:
+            raise ValueError("Create this month's Flash first.")
+        snapshot = json.loads(row[0])
+        if snapshot["issued"]:
+            raise ValueError("The issued Flash is locked.")
+        if action == "estimate":
+            if field not in report_lines(snapshot["report"]):
+                raise ValueError("This account is outside the snapshot.")
+            if value.strip():
+                amount = Decimal(value)
+                if not amount.is_finite() or abs(amount) >= 10**15 or amount != amount.quantize(Decimal("0.01")):
+                    raise ValueError("Enter an amount with up to two decimal places.")
+                snapshot["estimates"][field] = str(amount)
+            else:
+                snapshot["estimates"].pop(field, None)
+        elif action == "note":
+            if len(value) > 2000:
+                raise ValueError("Keep notes to 2,000 characters.")
+            snapshot["notes"][field] = value.strip()
+        elif action == "issue":
+            snapshot["history"] = _flash_history(db, *key, snapshot["currency"])
+            snapshot["issued"] = True
+        else:
+            raise ValueError("Unknown Flash action.")
+        db.execute("UPDATE flash_snapshot SET snapshot = ? WHERE client_id = ? AND realm = ? AND month = ?",
+                   (json.dumps(snapshot), *key))
 
 
 def month_view(month):
