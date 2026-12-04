@@ -7116,19 +7116,42 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
 
         results = management_pnl.flash_rows(snapshot)
         by_heading = {row[0]: row for row in results}
+        ytd, prior_ytd = management_pnl.flash_ytd(snapshot, {row[0]: row[2] for row in results})
+        currency = snapshot["currency"]
+        symbol = {"USD": "$", "GBP": "£", "EUR": "€"}.get(currency, f"{escape(currency)} " if currency else "")
+
+        def tile_money(value, signed=False):
+            sign = "-" if value < 0 else "+" if signed and value > 0 else ""
+            return f"{sign}{symbol}{abs(value):,.0f}"
+
+        def tile_period(label, value, share, previous, variance):
+            if value is None:
+                return f'<div><span>{label}</span><strong>—</strong><small>Incomplete period</small></div>'
+            margin = f'<small class="flash-margin">{share:.1%}</small>' if share is not None else ""
+            comparison = "<small>Prior-year comparison unavailable</small>"
+            if previous is not None:
+                change = value - previous
+                tone = "up" if change > 0 else "down" if change < 0 else "flat"
+                arrow = "↑ " if change > 0 else "↓ " if change < 0 else ""
+                rate = f" ({variance:+.1%})" if variance is not None else ""
+                comparison = (f'<small class="flash-change flash-change-{tone}">{arrow}{tile_money(change, True)}'
+                              f'{rate} vs last year</small>')
+            return f'<div><span>{label}</span><div class="flash-kpi-value"><strong>{tile_money(value)}</strong>{margin}</div>{comparison}</div>'
+
         cards = []
-        for key, label in (("INCOME", "Income"), ("GP", "Gross profit"), ("PROFIT AFTER TAX", "Profit after tax")):
-            _, _, value, share, _, yoy, _ = by_heading[key]
-            comparison = f"{yoy:+.1%} year on year" if yoy is not None else "Prior-year comparison unavailable"
-            margin = f" · {share:.1%} of sales" if share is not None else ""
-            cards.append(f'<div class="flash-kpi"><span>{label}</span><strong>{value:,.0f}</strong>'
-                         f'<small>{comparison}{margin}</small></div>')
-        movements = []
-        for key, label in (("INCOME", "Income"), ("GP", "Gross profit"),
-                           ("OVERHEAD TOTAL", "Overheads"), ("PROFIT AFTER TAX", "Profit after tax")):
-            _, _, value, _, (prior, *_), _, _ = by_heading[key]
-            if prior is not None:
-                movements.append((label, value - prior))
+        for key, label in (("INCOME", "Sales"), ("GP", "Gross profit"), ("PROFIT AFTER TAX", "Net profit")):
+            _, _, value, share, comparisons, yoy, _ = by_heading[key]
+            year_value = ytd[key] if ytd is not None else None
+            year_previous = prior_ytd[key] if prior_ytd is not None else None
+            year_share = year_value / ytd["INCOME"] if ytd and ytd["INCOME"] and key != "INCOME" else None
+            year_variance = ((year_value - year_previous) / abs(year_previous)
+                             if year_value is not None and year_previous else None)
+            cards.append(f'<div class="flash-kpi"><h3>{label}</h3><div class="flash-kpi-periods">'
+                         + tile_period("Month", value, share, comparisons[0], yoy)
+                         + tile_period("YTD", year_value, year_share, year_previous, year_variance)
+                         + "</div></div>")
+        ratios, direct, overheads, bridge = management_pnl.flash_insights(snapshot)
+        movements = bridge or []
         magnitude = max((abs(change) for _, change in movements), default=Decimal(0))
         bars = []
         for label, change in movements:
@@ -7136,49 +7159,115 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
             left = 50 - width if change < 0 else 50
             bars.append(f'<li><span>{label}</span><span class="flash-track" aria-hidden="true">'
                         f'<i class="{"flash-negative" if change < 0 else ""}" style="left:{left:.3f}%;width:{width:.3f}%"></i>'
-                        f'</span><strong>{change:+,.0f}</strong></li>')
-        graphic = (f'<section class="flash-movements"><h3>Change from the same month last year</h3>'
-                   f'<ul>{"".join(bars)}</ul></section>') if bars else ""
+                        f'</span><strong>{tile_money(change, True)}</strong></li>')
+        bridge_rows = (f'<ul>{"".join(bars)}</ul><p class="flash-bridge-total"><strong>Net profit change</strong>'
+                       f'<strong>{tile_money(sum(change for _, change in movements), True)}</strong></p>'
+                       if bars else '<p>Prior-year figures are unavailable for this month.</p>')
+
+        def cost_badge(change, label):
+            tone = "down" if change > 0 else "up" if change < 0 else "flat"
+            return f'<span class="flash-change flash-change-{tone}">{label}</span>'
+
+        def movement_panel(title, entries):
+            if entries is None:
+                content = ("<p>The issued Flash does not contain all 12 preceding months.</p>" if issued else
+                           "<p>Sync all 12 preceding months to see this comparison.</p>")
+            elif not entries:
+                content = "<p>No account movements against the prior 12-month average.</p>"
+            else:
+                lines = []
+                for label, value, average in entries:
+                    change = value - average
+                    badge = cost_badge(change, f"{change / abs(average):+.1%}" if average else tile_money(change, True))
+                    lines.append(f'<li><strong>{escape(label)}</strong><span>{tile_money(value)} '
+                                 f'<small>vs {tile_money(average)}</small> {badge}</span></li>')
+                content = f'<ul class="flash-insight-list">{"".join(lines)}</ul>'
+            return (f'<section><h3>{title}</h3><p>Largest movements vs the prior 12-month average</p>'
+                    f'{content}</section>')
+
+        ratio_rows = []
+        for key, label in (("prior", "Same month last year"), ("rolling", "Previous 12 months")):
+            ratio = ratios[key]
+            delta = (ratios["month"] - ratio) * 100 if ratios["month"] is not None and ratio is not None else None
+            badge = cost_badge(delta, f"{delta:+.1f} pp") if delta is not None else ""
+            ratio_rows.append(f'<li><strong>{label}</strong><span>{cell(ratio, True)} {badge}</span></li>')
+        graphic = f"""<div class="flash-insights">
+          <section><h3>Cost of sales</h3><p>Cost of sales as a share of sales</p>
+            <ul class="flash-insight-list"><li><strong>Flash month</strong>
+              <strong>{cell(ratios["month"], True)}</strong></li>{''.join(ratio_rows)}</ul></section>
+          {movement_panel("Direct expenses", direct)}
+          {movement_panel("Overheads", overheads)}
+          <section class="flash-movements"><h3>Net profit vs last year</h3>
+            <p>Contribution to the change in after-tax profit</p>{bridge_rows}</section>
+        </div>"""
+        comparison_cards = []
+        selected_period = qbo_month_date(month)
+        for key, label in (("INCOME", "Sales"), ("GP", "Gross profit"), ("PROFIT AFTER TAX", "Net profit")):
+            _, _, value, _, previous, _, _ = by_heading[key]
+            values = [*reversed(previous), value]
+            floor = min(Decimal(0), *(amount for amount in values if amount is not None))
+            ceiling = max(Decimal(0), *(amount for amount in values if amount is not None))
+            scale = ceiling - floor or Decimal(1)
+            zero = -floor / scale * 100
+            chart_rows = []
+            for offset, amount in zip(range(3, -1, -1), values):
+                period_label = f"{selected_period:%b} {selected_period.year - offset}"
+                bar = ""
+                if amount is not None:
+                    width = abs(amount) / scale * 100
+                    left = zero - width if amount < 0 else zero
+                    bar = f'<i style="left:{left:.3f}%;width:{width:.3f}%"></i>'
+                chart_rows.append(
+                    f'<li class="{"flash-current" if offset == 0 else ""}"><span>{period_label}</span>'
+                    f'<span class="flash-track" aria-hidden="true" style="--flash-zero:{zero:.3f}%">{bar}</span>'
+                    f'<strong>{tile_money(amount) if amount is not None else "Unavailable"}</strong></li>'
+                )
+            comparison_cards.append(f'<section><h3>{label}</h3><ul>{"".join(chart_rows)}</ul></section>')
         report_rows, history_rows = [], []
-        for heading, original, estimate, share, comparisons, yoy, rolling in results:
+        for heading, _, estimate, share, comparisons, yoy, rolling in results:
             note = snapshot["notes"].get(heading, "")
             notes = escape(note) if issued else editor(
                 "note", heading, note, f'aria-label="Notes for {escape(heading)}" maxlength="2000"',
             )
             highlight = "flash-total" if heading in {"GP", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"} else ""
-            numbers = (f'<td>{cell(original)}</td><td class="flash-value">{cell(estimate)}</td>'
+            numbers = (f'<td class="flash-value">{cell(estimate)}</td>'
                        f'<td>{cell(comparisons[0])}</td>')
             report_rows.append(f'<tr class="{highlight}"><th scope="row">{escape(heading)}</th>{numbers}'
                                f'<td>{cell(share, True)}</td><td>{cell(yoy, True)}</td><td>{cell(rolling, True)}</td>'
                                f'<td class="flash-note">{notes}</td></tr>')
             history_rows.append(f'<tr><th scope="row">{escape(heading)}</th>'
                                 + "".join(f'<td>{cell(value)}</td>' for value in comparisons) + "</tr>")
-        accounts = []
-        for account, (group, label, amount) in quickbooks.report_lines(snapshot["report"]).items():
-            estimate = snapshot["estimates"].get(account, "")
-            edit = (cell(Decimal(estimate)) if estimate else "—") if issued else editor(
-                "estimate", account, estimate, f'type="number" step="0.01" aria-label="Estimate for {escape(label)}"',
-            )
-            accounts.append(f'<tr><th scope="row">{escape(label)}</th><td>{escape(group)}</td>'
-                            f'<td>{cell(Decimal(amount))}</td><td>{edit}</td></tr>')
+        account_panel = ""
+        if not issued:
+            accounts = []
+            for account, (group, label, amount) in quickbooks.report_lines(snapshot["report"]).items():
+                edit = editor(
+                    "estimate", account, snapshot["estimates"].get(account, ""),
+                    f'type="number" step="0.01" aria-label="Estimate for {escape(label)}"',
+                )
+                accounts.append(f'<tr><th scope="row">{escape(label)}</th><td>{escape(group)}</td>'
+                                f'<td>{cell(Decimal(amount))}</td><td>{edit}</td></tr>')
+            account_panel = f"""<details class="flash-disclosure"><summary>Account estimates</summary>
+              <p>Enter a replacement amount and save. Clear the field to use the snapshot figure.</p>
+              <div class="flash-scroll"><table><thead><tr><th>Account</th><th>QuickBooks section</th>
+              <th>Snapshot</th><th>Estimate</th></tr></thead><tbody>{''.join(accounts)}</tbody></table></div></details>"""
         issue = "" if issued else (f'<form method="post" action="{url}">{form}'
                                   '<button name="action" value="issue">Issue Flash</button></form>')
         body += f"""<section class="panel flash-report"><div class="flash-period"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
         <span class="flash-status">{'Issued · locked' if issued else 'Draft'}</span>
         <span>Figures in {escape(snapshot["currency"]) or "report currency"}</span></div>
         <div class="flash-kpis">{''.join(cards)}</div>{graphic}
-        <details class="flash-disclosure"><summary>Account estimates</summary>
-          {'<p>Enter a replacement amount and save. Clear the field to use the snapshot figure.</p>' if not issued else ''}
-          <div class="flash-scroll"><table><thead><tr><th>Account</th><th>QuickBooks section</th>
-          <th>Snapshot</th><th>Estimate</th></tr></thead><tbody>{''.join(accounts)}</tbody></table></div></details>
+        {account_panel}
         <h3 class="flash-detail-title">Reporting detail</h3>
-        <div class="flash-scroll flash-report-detail"><table><thead><tr><th>Reporting line</th><th>P&amp;L snapshot</th>
+        <div class="flash-scroll flash-report-detail"><table><thead><tr><th>Reporting line</th>
           <th>Flash</th><th>Prior year</th><th>% of sales</th><th>YoY variance</th><th>Vs 12-month avg.</th><th>Notes</th>
           </tr></thead><tbody>{''.join(report_rows)}</tbody></table></div>
-        <details class="flash-disclosure"><summary>Three-year comparison</summary>
+        <details class="flash-disclosure" open><summary>Three-year comparison</summary>
+          <div class="flash-history-charts">{"".join(comparison_cards)}</div>
+          <details class="flash-disclosure"><summary>All reporting lines by year</summary>
           <div class="flash-scroll"><table><thead><tr><th>Reporting line</th><th>Prior year</th>
           <th>2 years ago</th><th>3 years ago</th></tr></thead><tbody>{''.join(history_rows)}</tbody></table></div>
-        </details>{issue}</section>"""
+          </details></details>{issue}</section>"""
     body += """<style>
         main.flash-main {max-width:1680px}
         .flash-header {display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap;padding:12px 16px}
@@ -7195,19 +7284,44 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         .flash-period {display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;margin-bottom:8px}
         .flash-period span {color:var(--muted);font-size:13px}
         .flash-period .flash-status {border-radius:99px;padding:2px 8px;background:var(--surface-inset);font-weight:700}
-        .flash-kpis {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:10px;margin:12px 0}
-        .flash-kpi {display:grid;gap:3px;padding:10px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-inset)}
+        .flash-kpis {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:10px;margin:12px 0}
+        .flash-kpi {padding:10px 14px;border:1px solid var(--border);border-top:3px solid var(--blue);border-radius:8px;background:var(--surface)}
+        .flash-kpi h3 {margin:0 0 7px;font-size:1rem}
+        .flash-kpi-periods {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+        .flash-kpi-periods > div {display:flex;flex-direction:column;align-items:flex-start;gap:3px}
+        .flash-kpi-periods > div + div {border-left:1px solid var(--border);padding-left:10px}
+        .flash-kpi-value {display:flex;align-items:baseline;gap:4px 6px;flex-wrap:wrap}
         .flash-kpi span,.flash-kpi small {color:var(--muted)}
         .flash-kpi strong {font-size:1.55rem;line-height:1.2;font-variant-numeric:tabular-nums}
-        .flash-movements {max-width:680px;margin:16px 0}
-        .flash-movements h3,.flash-detail-title {margin:0 0 7px;font-size:1rem}
+        .flash-kpi .flash-margin {font-weight:700}
+        .flash-report .flash-change {border-radius:10px;padding:2px 7px;font-size:11px;white-space:nowrap}
+        .flash-report .flash-change-up {background:#e3f4eb;color:#125b3b}
+        .flash-report .flash-change-down {background:#fcebe7;color:#942b20}
+        .flash-report .flash-change-flat {background:var(--surface-inset)}
+        .flash-insights {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}
+        @media (max-width:760px) {.flash-insights {grid-template-columns:1fr}}
+        .flash-insights > section {min-width:0;border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+        .flash-insights h3,.flash-detail-title {margin:0 0 4px;font-size:1rem}
+        .flash-insights p {margin:0 0 9px;color:var(--muted);font-size:13px}
+        .flash-insight-list {list-style:none;margin:0;padding:0}
+        .flash-insight-list li,.flash-insights .flash-bridge-total {display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 10px;border-top:1px solid var(--border);padding:5px 0;font-size:13px}
+        .flash-insight-list small {color:var(--muted)}
+        .flash-insights .flash-bridge-total {margin:8px 0 0;color:inherit}
         .flash-movements ul {list-style:none;padding:0;margin:0;display:grid;gap:5px}
         .flash-movements li {display:grid;grid-template-columns:minmax(86px,1fr) 2fr minmax(56px,auto);align-items:center;gap:8px;font-size:13px}
         .flash-movements strong {text-align:right;font-variant-numeric:tabular-nums}
         .flash-track {position:relative;height:10px;background:var(--surface-inset);border-radius:3px}
-        .flash-track::after {content:"";position:absolute;left:50%;height:100%;border-left:1px solid var(--muted)}
+        .flash-track::after {content:"";position:absolute;left:var(--flash-zero,50%);height:100%;border-left:1px solid var(--muted)}
         .flash-track i {position:absolute;top:1px;bottom:1px;background:var(--blue);border-radius:2px}
         .flash-track i.flash-negative {background:var(--muted)}
+        .flash-history-charts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr));gap:10px;margin-top:10px}
+        .flash-history-charts section {border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+        .flash-history-charts h3 {margin:0 0 8px;font-size:.95rem}
+        .flash-history-charts ul {list-style:none;padding:0;margin:0;display:grid;gap:5px}
+        .flash-history-charts li {display:grid;grid-template-columns:65px minmax(0,1fr) minmax(64px,auto);align-items:center;gap:7px;font-size:12px}
+        .flash-history-charts strong {text-align:right;font-variant-numeric:tabular-nums}
+        .flash-history-charts li:not(.flash-current) i {background:var(--muted);opacity:.65}
+        .flash-history-charts .flash-current {font-weight:700}
         .flash-disclosure {margin:10px 0}
         .flash-disclosure summary {color:var(--blue);font-weight:600;cursor:pointer}
         .flash-report-detail td {font-size:.875rem}

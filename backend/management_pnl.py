@@ -103,3 +103,86 @@ def flash_rows(snapshot):
         rolling = (value - average) / abs(average) if average and heading != "TAXES" else None
         rows.append((heading, original[heading], value, sales_share, comparisons, yoy, rolling))
     return rows
+
+
+def flash_ytd(snapshot, current):
+    """Compare like-for-like fiscal periods from the snapshot's saved history."""
+    year, month = map(int, snapshot["month"].split("-"))
+    end = year * 12 + month - 1
+    start = (year - (month < 4)) * 12 + 3
+    history = snapshot["history"]
+
+    def accumulate(periods, month_result=None):
+        values = [month_result] if month_result is not None else []
+        for period in periods:
+            raw = history.get(f"{period // 12:04d}-{period % 12 + 1:02d}")
+            if raw is None:
+                return None
+            values.append(summarize(raw, mappings=snapshot["mappings"])[0])
+        return {heading: sum(row[heading] for row in values)
+                for heading in ("INCOME", "GP", "PROFIT AFTER TAX")}
+
+    return accumulate(range(start, end), current), accumulate(range(start - 12, end - 11))
+
+
+def flash_insights(snapshot):
+    mappings = snapshot["mappings"]
+    current_accounts = {}
+    current, _ = summarize(snapshot["report"], current_accounts, mappings, snapshot["estimates"])
+    year, month = map(int, snapshot["month"].split("-"))
+    last_year = snapshot["history"].get(f"{year - 1:04d}-{month:02d}")
+    prior = summarize(last_year, mappings=mappings)[0] if last_year is not None else None
+    end = year * 12 + month - 1
+    history = [snapshot["history"].get(f"{step // 12:04d}-{step % 12 + 1:02d}")
+               for step in range(end - 12, end)]
+    history_accounts = []
+    history_totals = []
+    if all(report is not None for report in history):
+        for report in history:
+            accounts = {}
+            totals, _ = summarize(report, accounts, mappings)
+            history_accounts.append(accounts)
+            history_totals.append(totals)
+
+    def movements(headings, codes):
+        if not history_accounts:
+            return None
+        codes = set(codes.split())
+        accounts = {}
+        for period in [*history_accounts, current_accounts]:
+            accounts.update(period)
+        moves = []
+        for key, (code, label, _) in accounts.items():
+            if code not in codes and code not in headings:
+                continue
+            value = current_accounts.get(key, ("", "", Decimal(0)))[2]
+            average = sum(period.get(key, ("", "", Decimal(0)))[2] for period in history_accounts) / 12
+            if value != average:
+                moves.append((label, value, average))
+        return sorted(moves, key=lambda row: (-abs(row[1] - row[2]), row[0]))[:6]
+
+    def share(cost, sales):
+        return cost / sales if sales else None
+
+    ratios = {
+        "month": share(current["COST OF GOODS SOLD"], current["INCOME"]),
+        "prior": share(prior["COST OF GOODS SOLD"], prior["INCOME"]) if prior else None,
+        "rolling": share(sum(row["COST OF GOODS SOLD"] for row in history_totals),
+                         sum(row["INCOME"] for row in history_totals)) if history_totals else None,
+    }
+    overheads = ("EQUIPMENT EXPENSE", "PAYROLL COSTS", "PREMISES EXPENSES",
+                 "SALES & MARKETING EXPENSE", "OTHER EXPENSES")
+    bridge = [
+        (label, (current[key] - prior[key]) * sign)
+        for label, key, sign in (
+            ("Sales", "INCOME", 1), ("Cost of sales", "COST OF GOODS SOLD", -1),
+            ("Direct expenses", "DIRECT EXPENSE", -1), ("Overheads", "OVERHEAD TOTAL", -1),
+            ("Taxes", "TAXES", -1),
+        )
+    ] if prior else None
+    return (
+        ratios,
+        movements(("FREIGHT", "DIRECT EXPENSE"), f"{FREIGHT} {DIRECT_EXPENSE}"),
+        movements(overheads, " ".join(GROUPS[group] for group in overheads)),
+        bridge,
+    )
