@@ -423,7 +423,10 @@ def change_flash(month, action, field="", value="", validate_report=None):
         elif snapshot["issued"]:
             raise ValueError("The issued Flash is locked.")
         elif action == "estimate":
-            if field not in report_lines(snapshot["report"]):
+            from management_pnl import estimate_code
+
+            lines = report_lines(snapshot["report"])
+            if field not in lines and not estimate_code(field, lines):
                 raise ValueError("This account is outside the snapshot.")
             if value.strip():
                 amount = Decimal(value)

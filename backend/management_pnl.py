@@ -30,22 +30,39 @@ KNOWN_CODES = {
     code for codes in (*GROUPS.values(), FREIGHT, DIRECT_EXPENSE) for code in codes.split()
 }
 MAPPING_HEADINGS = (*GROUPS, "FREIGHT", "DIRECT EXPENSE")
+ESTIMATE_CODE_PREFIX = "code:"
+ACCOUNT_LABELS = {"7000": "7000 Building Maintenance & Repairs"}
+
+
+def account_code(label):
+    match = re.match(r"^\s*(\d+(?:\.\d+)?)(?=\s|$|[-:])", label)
+    return match[1] if match else ""
+
+
+def estimate_code(account, lines):
+    code = account.removeprefix(ESTIMATE_CODE_PREFIX)
+    if account.startswith(ESTIMATE_CODE_PREFIX) and code in KNOWN_CODES:
+        if not any(account_code(label) == code for _, label, _ in lines.values()):
+            return code
+    return ""
 
 
 def summarize(report, detail=None, mappings=None, estimates=None):
     amounts = dict.fromkeys(KNOWN_CODES, Decimal(0))
     extra = dict.fromkeys(MAPPING_HEADINGS, Decimal(0))
     unmapped = []
-    for account_id, (_, label, value) in report_lines(report).items():
+    lines = report_lines(report)
+    posted_codes = {account_code(label) for _, label, _ in lines.values()}
+    for account_id, (_, label, value) in lines.items():
         value = Decimal((estimates or {}).get(account_id, value))
-        match = re.match(r"^\s*(\d+(?:\.\d+)?)(?=\s|$|[-:])", label)
-        if match and match[1] in amounts:
-            amounts[match[1]] += Decimal(value)
+        code = account_code(label)
+        if code in amounts:
+            amounts[code] += value
             if detail is not None:
-                detail[account_id] = (match[1], label, Decimal(value))
+                detail[account_id] = (code, label, value)
         else:
             heading = (mappings or {}).get(account_id)
-            if not heading and match and match[1] == "7550":
+            if not heading and code == "7550":
                 heading = "OTHER EXPENSES"
             if heading in extra:
                 extra[heading] += Decimal(value)
@@ -53,6 +70,15 @@ def summarize(report, detail=None, mappings=None, estimates=None):
                     detail[account_id] = (heading, label, Decimal(value))
             else:
                 unmapped.append((account_id, label, Decimal(value)))
+    for account_id, amount in (estimates or {}).items():
+        if not account_id.startswith(ESTIMATE_CODE_PREFIX):
+            continue
+        code = account_id.removeprefix(ESTIMATE_CODE_PREFIX)
+        if code in amounts and code not in posted_codes:
+            value = Decimal(amount)
+            amounts[code] += value
+            if detail is not None:
+                detail[account_id] = (code, ACCOUNT_LABELS.get(code, code), value)
 
     def total(codes):
         return sum((amounts[code] for code in codes.split()), Decimal(0))
@@ -79,6 +105,49 @@ FLASH_SALES_SHARE = {
     "OVERHEAD TOTAL", "PROFIT BEFORE TAX", "PROFIT AFTER TAX",
 }
 FLASH_ABSOLUTE_YOY = {"FREIGHT", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"}
+
+
+def _prior_twelve_reports(snapshot):
+    year, month = map(int, snapshot["month"].split("-"))
+    end = year * 12 + month - 1
+    return [snapshot["history"].get(f"{step // 12:04d}-{step % 12 + 1:02d}")
+            for step in range(end - 12, end)]
+
+
+def flash_estimate_rows(snapshot):
+    lines = report_lines(snapshot["report"])
+    groups = {code: group.title() for group, codes in {
+        **GROUPS, "FREIGHT": FREIGHT, "DIRECT EXPENSE": DIRECT_EXPENSE,
+    }.items() for code in codes.split()}
+    labels = dict(ACCOUNT_LABELS)
+    history = _prior_twelve_reports(snapshot)
+    complete = all(report is not None for report in history)
+    history_totals = {}
+    posted_counts = {}
+    for _, label, _ in lines.values():
+        code = account_code(label)
+        posted_counts[code] = posted_counts.get(code, 0) + 1
+    for report in history:
+        if report is None:
+            continue
+        for account, (_, label, amount) in report_lines(report).items():
+            code = account_code(label)
+            if code in KNOWN_CODES:
+                labels[code] = label
+            historical_key = (("code", code) if code in KNOWN_CODES and posted_counts.get(code, 0) <= 1
+                              else ("id", account))
+            history_totals[historical_key] = history_totals.get(historical_key, Decimal(0)) + Decimal(amount)
+
+    rows = []
+    for account, (group, label, amount) in lines.items():
+        code = account_code(label)
+        key = ("code", code) if code in KNOWN_CODES and posted_counts[code] == 1 else ("id", account)
+        average = history_totals.get(key, Decimal(0)) / 12 if complete else None
+        rows.append((account, group, label, Decimal(amount), average))
+    for code in KNOWN_CODES - posted_counts.keys():
+        average = history_totals.get(("code", code), Decimal(0)) / 12 if complete else None
+        rows.append((ESTIMATE_CODE_PREFIX + code, groups[code], labels.get(code, code), None, average))
+    return sorted(rows, key=lambda row: (not bool(account_code(row[2])), row[2].casefold()))
 
 
 def flash_rows(snapshot):
@@ -160,16 +229,26 @@ def flash_insights(snapshot):
             return None
         codes = set(codes.split())
         accounts = {}
-        for period in [*history_accounts, current_accounts]:
-            accounts.update(period)
+
+        def group_period(period):
+            result = {}
+            for account, (code, label, amount) in period.items():
+                key = ("code", code) if code in KNOWN_CODES else ("id", account)
+                if key not in accounts or not account.startswith(ESTIMATE_CODE_PREFIX):
+                    accounts[key] = (code, label)
+                result[key] = result.get(key, Decimal(0)) + amount
+            return result
+
+        historical_amounts = [group_period(period) for period in history_accounts]
+        current_amounts = group_period(current_accounts)
         moves = []
-        for key, (code, label, _) in accounts.items():
+        for key, (code, label) in accounts.items():
             if code in ANNUAL_POSTING_CODES:
                 continue
             if code not in codes and code not in headings:
                 continue
-            value = current_accounts.get(key, ("", "", Decimal(0)))[2]
-            average = sum(period.get(key, ("", "", Decimal(0)))[2] for period in history_accounts) / 12
+            value = current_amounts.get(key, Decimal(0))
+            average = sum(period.get(key, Decimal(0)) for period in historical_amounts) / 12
             if value != average:
                 moves.append((label, value, average))
         return sorted(moves, key=lambda row: (-abs(row[1] - row[2]), row[0]))[:6]
@@ -224,7 +303,8 @@ def _unusual_flash_accounts(snapshot, history_reports, history_totals, current_s
                 continue
             # Account numbers also match comparative periods where QuickBooks IDs changed.
             key = ("code", code) if code in KNOWN_CODES else ("id", account)
-            labels[key] = (label, code)
+            if key not in labels or not account.startswith(ESTIMATE_CODE_PREFIX):
+                labels[key] = (label, code)
             amounts[key] = amounts.get(key, Decimal(0)) + amount
         return amounts
 

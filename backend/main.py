@@ -7058,8 +7058,8 @@ def management_accounts_sync(request: Request, year: int = Form(...), form_token
 
 
 @app.get(MANAGEMENT_ACCOUNTS + "/flash", response_class=HTMLResponse)
-def management_flash_page(request: Request, year: int = 0, month: str = ""):
-    return management_period_page(request, year, month, "Flash")
+def management_flash_page(request: Request, year: int = 0, month: str = "", estimate: str = ""):
+    return management_period_page(request, year, month, "Flash", estimate)
 
 
 @app.get(MANAGEMENT_ACCOUNTS + "/final", response_class=HTMLResponse)
@@ -7067,7 +7067,11 @@ def management_final_page(request: Request, year: int = 0, month: str = ""):
     return management_period_page(request, year, month, "Final")
 
 
-def management_period_page(request, year, month, kind):
+def flash_estimate_anchor(account):
+    return "flash-estimate-" + hashlib.sha256(account.encode()).hexdigest()[:16]
+
+
+def management_period_page(request, year, month, kind, estimate=""):
     if not can_manage_user_accounts(get_current_session_user()):
         return Response(status_code=403)
     year = year or management_year()
@@ -7259,17 +7263,20 @@ def management_period_page(request, year, month, kind):
         account_panel = ""
         if not issued and not final:
             accounts = []
-            for account, (group, label, amount) in quickbooks.report_lines(snapshot["report"]).items():
+            for account, group, label, amount, average in management_pnl.flash_estimate_rows(snapshot):
                 edit = editor(
                     "estimate", account, snapshot["estimates"].get(account, ""),
                     f'type="number" step="0.01" aria-label="Estimate for {escape(label)}"',
                 )
-                accounts.append(f'<tr><th scope="row">{escape(label)}</th><td>{escape(group)}</td>'
-                                f'<td>{cell(Decimal(amount))}</td><td>{edit}</td></tr>')
-            account_panel = f"""<details class="flash-disclosure"><summary>Account estimates</summary>
-              <p>Enter a replacement amount and save. Clear the field to use the snapshot figure.</p>
+                anchor = flash_estimate_anchor(account)
+                accounts.append(f'<tr id="{anchor}"><th scope="row">{escape(label)}</th><td>{escape(group)}</td>'
+                                f'<td>{cell(amount)}</td><td>{cell(average)}</td><td>{edit}</td></tr>')
+            account_panel = f"""<details class="flash-disclosure" {"open" if estimate else ""}><summary>Account estimates</summary>
+              <p>Enter a replacement amount and save. Clear it to use the snapshot figure.
+              A dash in Snapshot means no amount was posted.</p>
               <div class="flash-scroll"><table><thead><tr><th>Account</th><th>QuickBooks section</th>
-              <th>Snapshot</th><th>Estimate</th></tr></thead><tbody>{''.join(accounts)}</tbody></table></div></details>"""
+              <th>Snapshot</th><th>Prior 12-month average</th><th>Estimate</th></tr></thead>
+              <tbody>{''.join(accounts)}</tbody></table></div></details>"""
         comparison_panel = ""
         unmapped = []
         if final:
@@ -7391,6 +7398,8 @@ def management_period_page(request, year, month, kind):
         .flash-scroll {overflow:auto;margin:8px 0}
         .flash-scroll th,.flash-scroll td {padding:3px 8px;white-space:nowrap;vertical-align:middle}
         .flash-scroll td {text-align:right;font-variant-numeric:tabular-nums}
+        .flash-scroll tr[id^="flash-estimate-"] {scroll-margin-top:5rem}
+        .flash-scroll tr[id^="flash-estimate-"]:target > * {background:var(--surface-inset)}
     </style>"""
     return render_page(title=f"Management Accounts · {kind}", body=body, show_title=False, main_class="flash-main")
 
@@ -7469,7 +7478,13 @@ def management_flash_update(request: Request, month: str = Form(...), action: st
     except ValueError as exc:
         return PlainTextResponse(str(exc), 400)
     year = period.year - (period.month < 4)
-    return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}/flash?{urlencode(dict(year=year, month=month))}", 303)
+    query = dict(year=year, month=month)
+    fragment = ""
+    if action == "estimate":
+        anchor = flash_estimate_anchor(field)
+        query["estimate"] = anchor
+        fragment = "#" + anchor
+    return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}/flash?{urlencode(query)}{fragment}", 303)
 
 
 @app.post(MANAGEMENT_ACCOUNTS + "/map")
