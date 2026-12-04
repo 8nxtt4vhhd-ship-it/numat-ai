@@ -4,6 +4,7 @@ from contextlib import closing
 from calendar import monthrange
 from datetime import date
 from decimal import Decimal
+import hashlib
 import json
 import logging
 import os
@@ -95,6 +96,13 @@ def _store():
         db.execute("""
             CREATE TABLE IF NOT EXISTS flash_snapshot (
                 client_id TEXT NOT NULL, realm TEXT NOT NULL, month TEXT NOT NULL, snapshot TEXT NOT NULL,
+                PRIMARY KEY (client_id, realm, month)
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS final_snapshot (
+                client_id TEXT NOT NULL, realm TEXT NOT NULL, month TEXT NOT NULL,
+                comments TEXT NOT NULL DEFAULT '{}', snapshot TEXT,
                 PRIMARY KEY (client_id, realm, month)
             )
         """)
@@ -311,6 +319,69 @@ def flash_snapshot(month):
         snapshot = json.loads(row[0])
         if not snapshot["issued"]:
             snapshot["history"] = _flash_history(db, *key, snapshot["currency"])
+        return snapshot
+
+
+def final_snapshot(month, action="", field="", value="", revision="", validate_report=None):
+    if not connected():
+        return None
+    with closing(_store()) as db, db:
+        db.execute("BEGIN IMMEDIATE" if action else "BEGIN")
+        realm = _active_realm(db)
+        if not realm:
+            return None
+        key = (settings()[0], realm[0], month)
+        row = db.execute("""
+            SELECT comments, snapshot FROM final_snapshot WHERE client_id = ? AND realm = ? AND month = ?
+        """, key).fetchone()
+        if row and row[1] is not None:
+            if action:
+                raise ValueError("The issued Final report is locked.")
+            return json.loads(row[1])
+        source = _month_record(db, month)
+        if source is None:
+            return None
+        report = json.loads(source[0])
+        currency = report.get("Header", {}).get("Currency", "")
+        mappings = dict(db.execute(
+            "SELECT account, heading FROM account_mapping WHERE client_id = ? AND realm = ?", key[:2],
+        ))
+        flash_row = db.execute(
+            "SELECT snapshot FROM flash_snapshot WHERE client_id = ? AND realm = ? AND month = ?", key,
+        ).fetchone()
+        flash = json.loads(flash_row[0]) if flash_row else None
+        if flash and (not flash["issued"] or flash["currency"] != currency):
+            flash = None
+        if flash:
+            flash = {field: flash[field] for field in ("report", "estimates", "mappings")}
+        comments = json.loads(row[0]) if row else {}
+        snapshot = dict(month=month, report=report, mappings=mappings, estimates={}, issued=False,
+                        currency=currency, history=_flash_history(db, *key, currency),
+                        flash=flash, comments=comments, kind="Final")
+        snapshot["revision"] = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+        if action == "comment":
+            if len(value) > 2000:
+                raise ValueError("Keep comments to 2,000 characters.")
+            if value.strip():
+                comments[field] = value.strip()
+            else:
+                comments.pop(field, None)
+            db.execute("""
+                INSERT INTO final_snapshot (client_id, realm, month, comments) VALUES (?, ?, ?, ?)
+                ON CONFLICT(client_id, realm, month) DO UPDATE SET comments = excluded.comments
+            """, (*key, json.dumps(comments)))
+        elif action == "issue":
+            if revision != snapshot["revision"]:
+                raise ValueError("The figures or comments changed. Reload Final and review them before issuing.")
+            validate_report(report, mappings)
+            snapshot["issued"] = True
+            db.execute("""
+                INSERT INTO final_snapshot (client_id, realm, month, comments, snapshot) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(client_id, realm, month) DO UPDATE SET
+                    comments = excluded.comments, snapshot = excluded.snapshot
+            """, (*key, json.dumps(comments), json.dumps(snapshot)))
+        elif action:
+            raise ValueError("Unknown Final action.")
         return snapshot
 
 

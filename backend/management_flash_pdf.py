@@ -6,6 +6,7 @@ from io import BytesIO
 
 from reportlab.lib.colors import HexColor, white
 from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
 
 import management_pnl
@@ -25,7 +26,8 @@ def flash_pdf(snapshot):
     stream = BytesIO()
     pdf = canvas.Canvas(stream, pagesize=(WIDTH, HEIGHT), pageCompression=1)
     period = date.fromisoformat(snapshot["month"] + "-01")
-    title = f"Flash report | {period:%B %Y}"
+    kind = snapshot.get("kind", "Flash")
+    title = f"{kind} report | {period:%B %Y}"
     status = "Issued" if snapshot["issued"] else "Draft"
     currency = snapshot["currency"]
     figures = f"Figures in {currency}" if currency else "Report currency"
@@ -65,8 +67,8 @@ def flash_pdf(snapshot):
         text(WIDTH - MARGIN, 44, f"{status}  |  {figures}", 10, False, MUTED, True)
         rule(MARGIN, WIDTH - MARGIN, 69)
         rule(MARGIN, WIDTH - MARGIN, HEIGHT - 28)
-        text(MARGIN, HEIGHT - 23, "Numat Systems  |  Flash report", 8, False, MUTED)
-        text(WIDTH - MARGIN, HEIGHT - 23, f"{number} / 2", 8, False, MUTED, True)
+        text(MARGIN, HEIGHT - 23, f"Numat Systems  |  {kind} report", 8, False, MUTED)
+        text(WIDTH - MARGIN, HEIGHT - 23, f"{number} / {page_count}", 8, False, MUTED, True)
 
     def number(value, decimals=0, signed=False):
         if value is None:
@@ -77,6 +79,23 @@ def flash_pdf(snapshot):
         return format(value, f"{'+' if signed else ''}.1%") if value is not None else "-"
 
     rows = management_pnl.flash_rows(snapshot)
+    comparison_pages = []
+    if kind == "Final":
+        page_rows = []
+        available = 420
+        for heading, flash, actual, change, comment in management_pnl.final_comparisons(snapshot, rows):
+            words = [word[i:i + 44] for word in comment.split() for i in range(0, len(word), 44)]
+            lines = simpleSplit(" ".join(words), "Helvetica", 8, CONTENT - 417)
+            height = max(18, 8 + len(lines) * 10)
+            if page_rows and height > available:
+                comparison_pages.append(page_rows)
+                page_rows = []
+                available = 420
+            page_rows.append((heading, flash, actual, change, lines, height))
+            available -= height
+        if page_rows:
+            comparison_pages.append(page_rows)
+    page_count = 2 + len(comparison_pages)
     metrics = {row[0]: row for row in rows}
     ytd, previous_ytd = management_pnl.flash_ytd(snapshot, {row[0]: row[2] for row in rows})
     cards = (("INCOME", "Sales"), ("GP", "Gross profit"), ("PROFIT AFTER TAX", "Net profit"))
@@ -133,7 +152,7 @@ def flash_pdf(snapshot):
                  + (f"  ({percent((value - base) / abs(base), True)})" if base else ""),
                  False) for label, value, base in (entries or [])]
 
-    text(MARGIN, 200, "Flash insights", 13, True)
+    text(MARGIN, 200, f"{kind} insights", 13, True)
     subtitle = "Largest account movements vs prior 12-month average"
     for x, top, label, entries in ((MARGIN, 222, "Cost of sales", cost), (MARGIN, 380, "Overheads", overheads)):
         insight(x, top, label, subtitle, movements(entries),
@@ -141,7 +160,7 @@ def flash_pdf(snapshot):
     labels = ("5760 Freight income", "5765 Cost of freight sold", "Profit on freight sold",
               "5752 Other freight expenses", "Overall freight profit")
     insight(MARGIN + insight_width + 12, 222, "Freight",
-            "Flash month vs prior 12-month average" if average is not None else "Flash month",
+            f"{kind} month vs prior 12-month average" if average is not None else f"{kind} month",
             [(label, number(value) + (f" vs {number(average[i])}" if average is not None else ""), i in (2, 4))
              for i, (label, value) in enumerate(zip(labels, freight))], "")
     bridge_items = [(label, number(value, signed=True), False) for label, value in (bridge or [])]
@@ -155,7 +174,7 @@ def flash_pdf(snapshot):
     text(MARGIN, 83, "Reporting detail", 13, True)
     edges = [MARGIN, MARGIN + 200, MARGIN + 292, MARGIN + 388, MARGIN + 487, MARGIN + 600, WIDTH - MARGIN]
     rect(MARGIN, 105, CONTENT, 20, PALE)
-    for i, label in enumerate(("Reporting line", "Flash", "Prior year", "% of sales", "YoY variance", "Vs 12-month avg.")):
+    for i, label in enumerate(("Reporting line", kind, "Prior year", "% of sales", "YoY variance", "Vs 12-month avg.")):
         text(edges[i + 1] - 8 if i else MARGIN + 8, 111, label, 8, True, right=bool(i))
     for i, (label, _, value, share, prior, yoy, rolling) in enumerate(rows):
         top = 125 + i * 15
@@ -194,5 +213,25 @@ def flash_pdf(snapshot):
             text(x + card_width - 10, top, number(value), 8, is_current, right=True, max_width=46)
     text(MARGIN, 536, "A dash indicates an unavailable or inapplicable comparison.", 9, False, MUTED)
     pdf.showPage()
+    for page_number, page_rows in enumerate(comparison_pages, 3):
+        page_header(page_number)
+        text(MARGIN, 83, "Changes since Flash", 13, True)
+        text(MARGIN, 101, "Final minus issued Flash." if snapshot.get("flash") else
+             "There is no comparable issued Flash for this month.", 9, False, MUTED)
+        rect(MARGIN, 119, CONTENT, 20, PALE)
+        for label, offset in (("Reporting line", 8), ("Issued Flash", 174), ("Final", 251),
+                              ("Change", 326), ("Comment", 404)):
+            text(MARGIN + offset, 125, label, 8, True)
+        top = 139
+        for i, (heading, flash, actual, change, lines, height) in enumerate(page_rows):
+            highlight = heading in {"GP", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"}
+            rect(MARGIN, top, CONTENT, height, PALE if i % 2 or highlight else white)
+            text(MARGIN + 8, top + 4, heading, 8, highlight, max_width=160)
+            for offset, value in zip((237, 312, 389), (flash, actual, change)):
+                text(MARGIN + offset, top + 4, number(value, 2), 8, highlight, right=True)
+            for line, value in enumerate(lines):
+                text(MARGIN + 404, top + 4 + 10 * line, value, 8)
+            top += height
+        pdf.showPage()
     pdf.save()
     return stream.getvalue()

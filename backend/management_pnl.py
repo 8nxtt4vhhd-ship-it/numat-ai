@@ -107,6 +107,17 @@ def flash_rows(snapshot):
     return rows
 
 
+def final_comparisons(snapshot, rows):
+    flash = snapshot.get("flash")
+    original = (summarize(flash["report"], mappings=flash["mappings"], estimates=flash["estimates"])[0]
+                if flash else None)
+    return [
+        (heading, original[heading] if original is not None else None, actual,
+         actual - original[heading] if original is not None else None, snapshot["comments"].get(heading, ""))
+        for heading, _, actual, *_ in rows
+    ]
+
+
 def flash_ytd(snapshot, current):
     """Compare like-for-like fiscal periods from the snapshot's saved history."""
     year, month = map(int, snapshot["month"].split("-"))

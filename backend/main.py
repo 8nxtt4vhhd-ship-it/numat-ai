@@ -6920,6 +6920,7 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         )
     )
     tab_links += f'<a href="{MANAGEMENT_ACCOUNTS}/flash?year={year}">Flash</a>'
+    tab_links += f'<a href="{MANAGEMENT_ACCOUNTS}/final?year={year}">Final</a>'
     sync_button_state = "" if connected else "disabled"
     sync_message = f'<p role="status">{escape(message)}</p>' if message else ""
     sync_tab = '<input type="hidden" name="return_tab" value="months">' if manage_months else ""
@@ -7058,19 +7059,29 @@ def management_accounts_sync(request: Request, year: int = Form(...), form_token
 
 @app.get(MANAGEMENT_ACCOUNTS + "/flash", response_class=HTMLResponse)
 def management_flash_page(request: Request, year: int = 0, month: str = ""):
+    return management_period_page(request, year, month, "Flash")
+
+
+@app.get(MANAGEMENT_ACCOUNTS + "/final", response_class=HTMLResponse)
+def management_final_page(request: Request, year: int = 0, month: str = ""):
+    return management_period_page(request, year, month, "Final")
+
+
+def management_period_page(request, year, month, kind):
     if not can_manage_user_accounts(get_current_session_user()):
         return Response(status_code=403)
     year = year or management_year()
     if not 1900 <= year <= management_year():
         return PlainTextResponse("Choose a valid financial year.", 400)
-    url = MANAGEMENT_ACCOUNTS + "/flash"
+    final = kind == "Final"
+    url = f"{MANAGEMENT_ACCOUNTS}/{kind.lower()}"
     token = request.session.setdefault("qbo_form_token", secrets.token_urlsafe(32))
     months = [key for key in quickbooks.months() if f"{year:04d}-04" <= key <= f"{year + 1:04d}-03"]
     if month and month not in months:
         try:
             selected = qbo_month_date(month)
         except ValueError:
-            return PlainTextResponse("Choose a valid Flash month.", 400)
+            return PlainTextResponse("Choose a valid reporting month.", 400)
         if selected.year - (selected.month < 4) == year:
             return PlainTextResponse("Sync this month on the P&L first.", 404)
         month = ""
@@ -7092,11 +7103,14 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         <nav class="flash-tabs" aria-label="Management Accounts">
             <a href="{MANAGEMENT_ACCOUNTS}?year={year}">Profit &amp; Loss</a>
             <a href="{MANAGEMENT_ACCOUNTS}?year={year}&amp;tab=months">Month status</a>
-            <a href="{url}?year={year}" aria-current="page">Flash</a>
+            <a href="{MANAGEMENT_ACCOUNTS}/flash?year={year}" {'aria-current="page"' if not final else ''}>Flash</a>
+            <a href="{MANAGEMENT_ACCOUNTS}/final?year={year}" {'aria-current="page"' if final else ''}>Final</a>
         </nav>"""
     if not month:
-        body += "<p>Sync a month in Profit &amp; Loss or Month status to start a Flash.</p>"
-    elif (snapshot := quickbooks.flash_snapshot(month)) is None:
+        body += f"<p>Sync a month in Profit &amp; Loss or Month status to start a {kind} report.</p>"
+    elif (snapshot := (quickbooks.final_snapshot(month) if final else quickbooks.flash_snapshot(month))) is None:
+        if final:
+            return PlainTextResponse("Sync this month on the P&L before opening Final.", 404)
         body += f"""<section class="panel"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
             <p>Create a draft from the saved P&amp;L to start entering estimates.</p>
             <form method="post" action="{url}">{form}<button name="action" value="create">Create Flash snapshot</button></form></section>"""
@@ -7203,7 +7217,7 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
             total_class = ' class="flash-freight-total"' if index in (2, 4) else ""
             freight_rows.append(f'<li{total_class}><strong>{label}</strong>'
                                 f'<span>{tile_money(value)}{prior_text}</span></li>')
-        freight_caption = "Flash month vs the prior 12-month average" if freight_averages is not None else "Flash month"
+        freight_caption = f"{kind} month vs the prior 12-month average" if freight_averages is not None else f"{kind} month"
         graphic = f"""<div class="flash-insights">
           {movement_panel("Cost of sales", cost_of_sales)}
           <section><h3>Freight</h3><p>{freight_caption}</p>
@@ -7243,7 +7257,7 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
             report_rows.append(f'<tr class="{highlight}"><th scope="row">{escape(heading)}</th>{numbers}'
                                f'<td>{cell(share, True)}</td><td>{cell(yoy, True)}</td><td>{cell(rolling, True)}</td></tr>')
         account_panel = ""
-        if not issued:
+        if not issued and not final:
             accounts = []
             for account, (group, label, amount) in quickbooks.report_lines(snapshot["report"]).items():
                 edit = editor(
@@ -7256,17 +7270,41 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
               <p>Enter a replacement amount and save. Clear the field to use the snapshot figure.</p>
               <div class="flash-scroll"><table><thead><tr><th>Account</th><th>QuickBooks section</th>
               <th>Snapshot</th><th>Estimate</th></tr></thead><tbody>{''.join(accounts)}</tbody></table></div></details>"""
-        issue = "" if issued else (f'<form method="post" action="{url}">{form}'
-                                  '<button name="action" value="issue">Issue Flash</button></form>')
-        body += f"""<section class="panel flash-report"><div class="flash-period"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
+        comparison_panel = ""
+        unmapped = []
+        if final:
+            _, unmapped = management_pnl.summarize(snapshot["report"], mappings=snapshot["mappings"])
+            comparison_rows = []
+            for heading, flash_amount, actual, delta, comment in management_pnl.final_comparisons(snapshot, results):
+                comment_cell = escape(comment) if issued else editor(
+                    "comment", heading, comment, f'aria-label="Comment for {escape(heading)}" maxlength="2000"',
+                )
+                comparison_rows.append(f'<tr><th scope="row">{escape(heading)}</th><td>{cell(flash_amount)}</td>'
+                                       f'<td>{cell(actual)}</td><td>{cell(delta)}</td>'
+                                       f'<td class="final-comment">{comment_cell}</td></tr>')
+            comparison_status = ("Final minus issued Flash. Save any comments before issuing Final."
+                                 if snapshot["flash"] and not issued else
+                                 "Final minus issued Flash." if snapshot["flash"] else
+                                 "There is no comparable issued Flash for this month.")
+            warning = ('<p role="status">Map the remaining QuickBooks accounts on the P&amp;L before issuing Final.</p>'
+                       if unmapped else "")
+            comparison_panel = f"""<section class="final-comparison"><h3>Changes since Flash</h3>
+              <p>{comparison_status}</p>{warning}
+              <div class="flash-scroll"><table><thead><tr><th>Reporting line</th><th>Issued Flash</th>
+               <th>Final</th><th>Change</th><th>Comment</th></tr></thead>
+              <tbody>{''.join(comparison_rows)}</tbody></table></div></section>"""
+        revision = f'<input type="hidden" name="revision" value="{snapshot["revision"]}">' if final else ""
+        issue = "" if issued or unmapped else (f'<form method="post" action="{url}">{form}{revision}'
+                                              f'<button name="action" value="issue">Issue {kind}</button></form>')
+        body += f"""<section class="panel flash-report"><div class="flash-period"><h2>{kind} · {qbo_month_date(month):%B %Y}</h2>
         <span class="flash-status">{'Issued · locked' if issued else 'Draft'}</span>
         <span>Figures in {escape(snapshot["currency"]) or "report currency"}</span>
         <a class="button secondary flash-export" href="{url}/pdf?month={month}">Export PDF</a></div>
         <div class="flash-kpis">{''.join(cards)}</div>{graphic}
-        {account_panel}
+        {account_panel}{comparison_panel}
         <h3 class="flash-detail-title">Reporting detail</h3>
         <div class="flash-scroll flash-report-detail"><table><thead><tr><th>Reporting line</th>
-          <th>Flash</th><th>Prior year</th><th>% of sales</th><th>YoY variance</th><th>Vs 12-month avg.</th>
+          <th>{kind}</th><th>Prior year</th><th>% of sales</th><th>YoY variance</th><th>Vs 12-month avg.</th>
           </tr></thead><tbody>{''.join(report_rows)}</tbody></table></div>
         <div class="flash-history-charts" role="group" aria-label="Three-year comparison">{"".join(comparison_cards)}</div>
         {commentary_panel}{issue}</section>"""
@@ -7335,6 +7373,9 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         .flash-report-detail td {font-size:.875rem}
         .flash-report-detail .flash-value {font-weight:700;background:var(--surface-inset)}
         .flash-report-detail tr.flash-total > * {background:var(--blue);color:white;font-weight:700}
+        .final-comparison h3 {margin:0}
+        .final-comparison td.final-comment {text-align:left;white-space:normal;overflow-wrap:anywhere}
+        .final-comparison .flash-edit input {width:min(25rem,45vw)}
         .flash-edit {flex-wrap:nowrap;align-items:center;gap:5px;margin:0}
         .flash-main .flash-edit input,.flash-main .flash-edit button {
           box-sizing:border-box;height:27px;min-height:27px;margin:0;padding:2px 7px;font-size:12px;line-height:1.2
@@ -7346,27 +7387,61 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         .flash-scroll th,.flash-scroll td {padding:3px 8px;white-space:nowrap;vertical-align:middle}
         .flash-scroll td {text-align:right;font-variant-numeric:tabular-nums}
     </style>"""
-    return render_page(title="Management Accounts · Flash", body=body, show_title=False, main_class="flash-main")
+    return render_page(title=f"Management Accounts · {kind}", body=body, show_title=False, main_class="flash-main")
 
 
 @app.get(MANAGEMENT_ACCOUNTS + "/flash/pdf")
 def management_flash_pdf(month: str):
+    return management_period_pdf(month, "Flash")
+
+
+@app.get(MANAGEMENT_ACCOUNTS + "/final/pdf")
+def management_final_pdf(month: str):
+    return management_period_pdf(month, "Final")
+
+
+def management_period_pdf(month, kind):
     if not can_manage_user_accounts(get_current_session_user()):
         return Response(status_code=403)
     try:
         qbo_month_date(month)
     except ValueError:
-        return PlainTextResponse("Choose a valid Flash month.", 400)
-    snapshot = quickbooks.flash_snapshot(month)
+        return PlainTextResponse("Choose a valid reporting month.", 400)
+    snapshot = quickbooks.final_snapshot(month) if kind == "Final" else quickbooks.flash_snapshot(month)
     if snapshot is None:
-        return PlainTextResponse("Create this month's Flash before exporting.", 404)
+        return PlainTextResponse(f"Prepare this month's {kind} report before exporting.", 404)
     from management_flash_pdf import flash_pdf
 
     return Response(
         flash_pdf(snapshot), media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="numat-flash-{month}.pdf"',
+        headers={"Content-Disposition": f'attachment; filename="numat-{kind.lower()}-{month}.pdf"',
                  "Cache-Control": "private, no-store"},
     )
+
+
+@app.post(MANAGEMENT_ACCOUNTS + "/final")
+def management_final_update(request: Request, month: str = Form(...), action: str = Form(...),
+                            form_token: str = Form(...), field: str = Form(""), value: str = Form(""),
+                            revision: str = Form("")):
+    if not qbo_monthly_allowed(request, form_token):
+        return Response(status_code=403)
+    try:
+        period = qbo_month_date(month)
+        if period > date.today() or action not in {"comment", "issue"}:
+            raise ValueError("Choose a valid Final month and action.")
+        if action == "comment" and field not in management_pnl.FLASH_HEADINGS:
+            raise ValueError("Choose a valid reporting line.")
+
+        def validate_report(report, mappings):
+            if management_pnl.summarize(report, mappings=mappings)[1]:
+                raise ValueError("Map this month's remaining accounts on the P&L before issuing Final.")
+
+        if quickbooks.final_snapshot(month, action, field, value, revision, validate_report) is None:
+            raise ValueError("Sync this month on the P&L before opening Final.")
+    except ValueError as exc:
+        return PlainTextResponse(str(exc), 400)
+    year = period.year - (period.month < 4)
+    return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}/final?{urlencode(dict(year=year, month=month))}", 303)
 
 
 @app.post(MANAGEMENT_ACCOUNTS + "/flash")
