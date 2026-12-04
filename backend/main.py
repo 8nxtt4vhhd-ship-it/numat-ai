@@ -6805,6 +6805,16 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
     if cutoff:
         months = [month for month in months if month <= available[cutoff]]
     keys = [month.isoformat()[:7] for month in months]
+
+    def display(value, percent=False):
+        if value is None:
+            return "—"
+        if percent:
+            return f"{value:.1%}"
+        whole_dollars = round(value)
+        sign = "-" if whole_dollars < 0 else ""
+        return f"{sign}${abs(whole_dollars):,}"
+
     summaries, flags, currencies = {}, [], set()
     details = {}
     statuses = []
@@ -6825,7 +6835,7 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
             flags.append(f"""<li><form class="ma-controls" method="post" action="{MANAGEMENT_ACCOUNTS}/map">
                 {form}<input type="hidden" name="month" value="{key}">
                 <input type="hidden" name="account" value="{escape(account)}">
-                <label>{key} · {escape(label)} · {amount:,.2f}
+                <label>{key} · {escape(label)} · {display(amount)}
                     <select name="heading" required><option value="">Choose reporting heading</option>{choices}</select>
                 </label><button class="button secondary">Save mapping</button></form></li>""")
         empty = any(option.get("Name") == "NoReportData" and str(option.get("Value")).lower() == "true"
@@ -6837,11 +6847,6 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
                       f'<button name="month" value="{key}">{action}</button>'
                       f'<input type="hidden" name="close" value="{str(not closed).lower()}"></form>')
         statuses.append(f"<td>{'Closed' if closed else 'No activity' if empty else 'Open'}{button}</td>")
-
-    def display(value, percent=False):
-        if value is None:
-            return "—"
-        return f"{value:.1%}" if percent else f"{value:,.2f}"
 
     def total(heading):
         return sum((data[heading] for data in summaries.values()), Decimal(0))
@@ -6929,13 +6934,13 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         .ma-tabs span {{ display:inline-block; color:var(--blue); border-bottom:2px solid; padding:8px 12px; font-weight:700; }}
         .ma-scroll {{ overflow:auto; margin-top:10px; }}
         .ma-page table {{ width:100%; }}
-        .ma-page th,.ma-page td {{ padding:8px 10px; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
+        .ma-page th,.ma-page td {{ padding:4px 10px; line-height:1.35; vertical-align:middle; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
         .ma-page th:first-child {{ text-align:left; min-width:215px; }}
         .ma-page tbody td:last-child {{ font-weight:700; }}
         .ma-page .ma-total > * {{ background:var(--blue); color:white; font-weight:700; }}
         .ma-page .ma-detail > * {{ background:var(--surface-inset); font-weight:400; }}
         .ma-page .ma-detail th {{ padding-left:28px; }}
-        .ma-page .ma-toggle {{ width:auto; background:transparent; padding:0; border:0; color:var(--blue); font:inherit; cursor:pointer; }}
+        .ma-page .ma-toggle {{ display:inline-block; width:auto; height:auto; min-height:0; margin:0; background:transparent; padding:0; border:0; color:var(--blue); font:inherit; cursor:pointer; }}
         .ma-page .ma-toggle span::before {{ content:"▸"; margin-right:8px; }}
         .ma-page .ma-toggle[aria-expanded="true"] span::before {{ content:"▾"; }}
         .ma-page .ma-expand {{ margin-top:8px; font-size:13px; }}
