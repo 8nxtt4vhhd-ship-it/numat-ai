@@ -282,8 +282,8 @@ def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date):
         if abs(points) < Decimal("0.05"):
             return prefix + ", broadly in line after allowing for the change in sales."
         excess = actual_cost - sales * baseline_rate
-        return (prefix + f" ({points:+.1f} percentage points), or {money(abs(excess))} "
-                f"{'above' if excess > 0 else 'below'} what the comparison rate implies at this sales level.")
+        return (prefix + f" ({points:+.1f} percentage points). That puts cost of sales {money(abs(excess))} "
+                f"{'higher' if excess > 0 else 'lower'} than if costs had moved in line with sales.")
 
     ytd_text = (results(year_to_date, previous_year_to_date) if year_to_date is not None else
                 "YTD figures are unavailable because one or more months in the financial year have not been synced.")
@@ -302,13 +302,12 @@ def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date):
         exceptions = _unusual_flash_accounts(snapshot, raw_history, history, current["INCOME"])
         if exceptions:
             lines = []
-            for label, actual, usual, change, adjusted in exceptions[:3]:
+            display_limit = 4 if len(exceptions) == 4 else 3
+            for label, actual, usual, change, adjusted in exceptions[:display_limit]:
                 basis = "sales-adjusted typical month" if adjusted else "typical month"
                 lines.append(f"{label} was {money(actual)}, {money(abs(change))} "
                              f"{'above' if change > 0 else 'below'} its {basis} of {money(usual)}")
             month_text += " " + ". ".join(lines) + "."
-            if len(exceptions) > 3:
-                month_text += f" {len(exceptions) - 3} other accounts also fell outside their usual range."
         else:
             month_text += " No account movements stood out against the preceding 12 months."
     else:

@@ -7322,7 +7322,7 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         .flash-track::after {content:"";position:absolute;left:var(--flash-zero,50%);height:100%;border-left:1px solid var(--muted)}
         .flash-track i {position:absolute;top:1px;bottom:1px;background:var(--blue);border-radius:2px}
         .flash-track i.flash-negative {background:var(--muted)}
-        .flash-history-charts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr));gap:10px;margin-top:10px}
+        .flash-history-charts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr));gap:10px;margin:10px 0}
         .flash-history-charts section {border:1px solid var(--border);border-radius:8px;padding:10px 12px}
         .flash-history-charts h3 {margin:0 0 8px;font-size:.95rem}
         .flash-history-charts ul {list-style:none;padding:0;margin:0;display:grid;gap:5px}
