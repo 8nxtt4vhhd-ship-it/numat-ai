@@ -29,13 +29,15 @@ KNOWN_CODES = {
 }
 
 
-def summarize(report):
+def summarize(report, detail=None):
     amounts = dict.fromkeys(KNOWN_CODES, Decimal(0))
     unmapped = []
-    for _, label, value in report_lines(report).values():
+    for account_id, (_, label, value) in report_lines(report).items():
         match = re.match(r"^\s*(\d+(?:\.\d+)?)(?=\s|$|[-:])", label)
         if match and match[1] in amounts:
             amounts[match[1]] += Decimal(value)
+            if detail is not None:
+                detail[account_id] = (match[1], label, Decimal(value))
         else:
             unmapped.append((label, Decimal(value)))
 

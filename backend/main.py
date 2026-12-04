@@ -6332,10 +6332,24 @@ def get_login_page(next: str = "/", error: str = ""):
                 </label>
                 <label>
                     <span class="label">Password</span>
-                    <input type="password" name="password" autocomplete="current-password" required />
+                    <input id="login-password" type="password" name="password" autocomplete="current-password" required />
                 </label>
+                <button id="login-password-toggle" class="button secondary" type="button"
+                        aria-controls="login-password" hidden style="width:fit-content">Show password</button>
                 <button class="button" type="submit">Sign in</button>
             </form>
+            <script>
+                (() => {{
+                    const input = document.getElementById("login-password");
+                    const toggle = document.getElementById("login-password-toggle");
+                    toggle.addEventListener("click", () => {{
+                        const show = input.type === "password";
+                        input.type = show ? "text" : "password";
+                        toggle.textContent = show ? "Hide password" : "Show password";
+                    }});
+                    toggle.hidden = false;
+                }})();
+            </script>
         </section>
     """
     return render_page(title="Login", body=body, show_nav=False)
@@ -6767,7 +6781,8 @@ def management_year():
 
 
 @app.get(MANAGEMENT_ACCOUNTS, response_class=HTMLResponse)
-def management_accounts_page(request: Request, year: int = 0, synced: int | None = None, failed: bool = False):
+def management_accounts_page(request: Request, year: int = 0, synced: int | None = None, failed: bool = False,
+                             through: str = ""):
     if not can_manage_user_accounts(get_current_session_user()):
         return Response(status_code=403)
     current = management_year()
@@ -6775,15 +6790,22 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
     if not 1900 <= year <= current:
         return PlainTextResponse("Choose a valid financial year.", 400)
     csrf = request.session.setdefault("qbo_form_token", secrets.token_urlsafe(32))
-    form = (f'<input type="hidden" name="year" value="{year}">'
-            f'<input type="hidden" name="form_token" value="{escape(csrf)}">')
     options = "".join(f'<option value="{i}"{" selected" if year == i else ""}>{i}–{i + 1}</option>'
                       for i in range(current, 1899, -1))
     cached = quickbooks.cached_year(year)
     months = [date(year + (month < 4), month, 1) for month in (*range(4, 13), 1, 2, 3)]
     months = [month for month in months if month <= date.today()]
+    available = {month.isoformat()[:7]: month for month in months}
+    through = through if through in available else ""
+    form = (f'<input type="hidden" name="year" value="{year}">'
+            f'<input type="hidden" name="through" value="{through}">'
+            f'<input type="hidden" name="form_token" value="{escape(csrf)}">')
+    cutoff = through or max((key for key in cached if key in available), default="")
+    if cutoff:
+        months = [month for month in months if month <= available[cutoff]]
     keys = [month.isoformat()[:7] for month in months]
     summaries, flags, currencies = {}, [], set()
+    details = {}
     statuses = []
     for month, key in zip(months, keys):
         report, closed = cached.get(key, (None, False))
@@ -6793,7 +6815,8 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         header = report.get("Header", {})
         if header.get("Currency"):
             currencies.add(header["Currency"])
-        data, unmapped = management_pnl.summarize(report)
+        details[key] = {}
+        data, unmapped = management_pnl.summarize(report, details[key])
         summaries[key] = data
         for label, amount in unmapped:
             flags.append(f"<li>{key} · {escape(label)} · {amount:,.2f}</li>")
@@ -6816,15 +6839,36 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         return sum((data[heading] for data in summaries.values()), Decimal(0))
 
     rows = []
-    for heading in management_pnl.HEADINGS:
+    account_index = {account: (code, label) for detail in details.values()
+                     for account, (code, label, _) in detail.items()}
+    groups = {**management_pnl.GROUPS, "FREIGHT": management_pnl.FREIGHT,
+              "DIRECT EXPENSE": f"{management_pnl.FREIGHT} {management_pnl.DIRECT_EXPENSE}"}
+    for index, heading in enumerate(management_pnl.HEADINGS):
         percent = heading == "LABOUR %"
         values = [summaries.get(key, {}).get(heading) for key in keys]
         ytd = None
         if summaries and len(currencies) <= 1:
             ytd = (total("LABOUR") / total("INCOME") if total("INCOME") else None) if percent else total(heading)
-        rows.append(f'<tr><th scope="row">{escape(heading)}</th>'
+        codes = groups.get(heading, "").split()
+        accounts = sorted((label, account) for account, (code, label) in account_index.items() if code in codes)
+        group = f"pnl-group-{index}"
+        label = escape(heading)
+        if accounts:
+            label = (f'<button type="button" class="ma-toggle" data-group="{group}" aria-expanded="false">'
+                     f'<span aria-hidden="true"></span>{label}</button>')
+        highlight = "ma-total" if heading in {"GP", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"} else ""
+        rows.append(f'<tr class="{highlight}"><th scope="row">{label}</th>'
                     + "".join(f"<td>{display(value, percent)}</td>" for value in values)
                     + f"<td>{display(ytd, percent)}</td></tr>")
+        for account_label, account in accounts:
+            sign = -1 if heading == "FREIGHT" else 1
+            amounts = [(details[key].get(account, ("", "", Decimal(0)))[2] * sign)
+                       if key in details else None for key in keys]
+            account_total = sum((value for value in amounts if value is not None), Decimal(0))
+            rows.append(f'<tr class="ma-detail" data-detail="{group}" hidden>'
+                        f'<th scope="row">{escape(account_label)}</th>'
+                        + "".join(f"<td>{display(value)}</td>" for value in amounts)
+                        + f"<td>{display(account_total if len(currencies) <= 1 else None)}</td></tr>")
     month_headers = "".join(f'<th scope="col">{month:%b %Y}</th>' for month in months)
     warning = ('<details open><summary>Unmapped QuickBooks accounts · totals exclude these amounts</summary>'
                f'<ul>{"".join(flags)}</ul></details>') if flags else ""
@@ -6836,29 +6880,88 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
     environment = "production" if quickbooks.production() else "sandbox"
     connection_status = (f"QuickBooks {environment} data." if connected else
                          'Connect QuickBooks in <a href="/admin/integrations/quickbooks">System Settings</a> before syncing.')
-    body = f"""<h1>Management Accounts</h1>
-      <nav aria-label="Management Accounts"><a aria-current="page" href="{MANAGEMENT_ACCOUNTS}?year={year}">Profit &amp; Loss</a></nav>
-      <p>{connection_status} {escape(", ".join(sorted(currencies)))} {escape(message)}</p>
-      <form method="get" action="{MANAGEMENT_ACCOUNTS}">
+    month_options = "".join(f'<option value="{key}"{" selected" if key == through else ""}>{period:%b %Y}</option>'
+                            for key, period in available.items())
+    expand = '<button class="ma-toggle ma-expand" type="button">Expand all</button>' if account_index else ""
+    body = f"""<div class="ma-page">
+      <header class="ma-card ma-bar"><h1>Management Accounts</h1>
+      <form class="ma-controls" method="get" action="{MANAGEMENT_ACCOUNTS}">
         <label>Financial year <select name="year">{options}</select></label>
-        <button class="button secondary">View year</button></form>
-      <form method="post" action="{MANAGEMENT_ACCOUNTS}/sync">{form}
+        <label>Through month <select name="through"><option value="">Latest available</option>{month_options}</select></label>
+        <button class="button">View</button></form></header>
+      <nav class="ma-tabs" aria-label="Management Accounts"><span aria-current="page">Profit &amp; Loss</span></nav>
+      <section class="ma-card"><div class="ma-bar"><div><h2>Profit &amp; Loss</h2>
+      <p>{connection_status} {escape(", ".join(sorted(currencies)))}</p></div>
+      <form class="ma-controls" method="post" action="{MANAGEMENT_ACCOUNTS}/sync">{form}
         <label>Sync period <select name="month"><option value="">Open months in this year</option>
-        {''.join(f'<option value="{key}">{month:%b %Y}</option>' for key, month in zip(keys, months)
+        {''.join(f'<option value="{key}">{month:%b %Y}</option>' for key, month in available.items()
                   if not cached.get(key, (None, False))[1])}
         </select></label>
-        <button class="button" {"" if connected else "disabled"}>Sync data</button></form>
+        <button class="button secondary" {"" if connected else "disabled"}>Sync data</button></form></div>
+      {f'<p role="status">{escape(message)}</p>' if message else ''}
       {warning}
-      <div style="overflow:auto"><table><thead><tr><th scope="col">Reporting line</th>{month_headers}
-        <th scope="col">{"YTD" if year == current else "Year total"}</th></tr></thead>
-      <tbody><tr><th scope="row">Month status</th>{''.join(statuses)}<td>{len(cached)} synced</td></tr>
-      {''.join(rows)}</tbody></table></div>"""
-    return render_page(title="Management Accounts", body=body)
+      {expand}
+      <div class="ma-scroll"><table><thead><tr><th scope="col">Reporting line</th>{month_headers}
+        <th scope="col">{"YTD" if year == current or len(months) < 12 else "Year total"}</th></tr></thead>
+      <tbody>{''.join(rows)}</tbody><tfoot><tr><th scope="row">Month status</th>{''.join(statuses)}
+      <td>{len(summaries)} / {len(months)} synced</td></tr></tfoot></table></div></section></div>
+      <style>
+        main.ma-main {{ max-width:1680px; }}
+        .ma-card {{ background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:16px; }}
+        .ma-bar {{ display:flex; justify-content:space-between; align-items:end; flex-wrap:wrap; gap:12px; }}
+        header.ma-bar {{ border-top:3px solid var(--blue); }}
+        .ma-bar h1,.ma-bar h2 {{ margin:0; }}
+        .ma-bar p {{ margin:5px 0 0; color:var(--muted); }}
+        .ma-controls {{ display:flex; align-items:end; flex-wrap:wrap; gap:10px; }}
+        .ma-controls label {{ display:grid; gap:4px; font-size:13px; font-weight:600; }}
+        .ma-controls select,.ma-controls .button {{ width:auto; }}
+        .ma-tabs {{ margin:14px 0 8px; }}
+        .ma-tabs span {{ display:inline-block; color:var(--blue); border-bottom:2px solid; padding:8px 12px; font-weight:700; }}
+        .ma-scroll {{ overflow:auto; margin-top:10px; }}
+        .ma-page table {{ width:100%; }}
+        .ma-page th,.ma-page td {{ padding:8px 10px; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
+        .ma-page th:first-child {{ text-align:left; min-width:215px; }}
+        .ma-page tbody td:last-child {{ font-weight:700; }}
+        .ma-page .ma-total > * {{ background:var(--blue); color:white; font-weight:700; }}
+        .ma-page .ma-detail > * {{ background:var(--surface-inset); font-weight:400; }}
+        .ma-page .ma-detail th {{ padding-left:28px; }}
+        .ma-page .ma-toggle {{ width:auto; background:transparent; padding:0; border:0; color:var(--blue); font:inherit; cursor:pointer; }}
+        .ma-page .ma-toggle span::before {{ content:"▸"; margin-right:8px; }}
+        .ma-page .ma-toggle[aria-expanded="true"] span::before {{ content:"▾"; }}
+        .ma-page .ma-expand {{ margin-top:8px; font-size:13px; }}
+        .ma-page tfoot button {{ width:auto; padding:2px 8px; margin-top:4px; }}
+        .ma-page tr[hidden] {{ display:none; }}
+      </style>
+      <script>
+        (() => {{
+          const root = document.querySelector(".ma-page");
+          const switches = [...root.querySelectorAll("[data-group]")];
+          const all = root.querySelector(".ma-expand");
+          if (!all) return;
+          const toggle = (button, open) => {{
+            button.setAttribute("aria-expanded", String(open));
+            root.querySelectorAll('[data-detail="' + button.dataset.group + '"]')
+              .forEach(row => row.hidden = !open);
+          }};
+          const allOpen = () => switches.every(button => button.getAttribute("aria-expanded") === "true");
+          const update = () => all.textContent = allOpen() ? "Collapse all" : "Expand all";
+          switches.forEach(button => button.addEventListener("click", () => {{
+            toggle(button, button.getAttribute("aria-expanded") !== "true");
+            update();
+          }}));
+          all.addEventListener("click", () => {{
+            const open = !allOpen();
+            switches.forEach(button => toggle(button, open));
+            update();
+          }});
+        }})();
+      </script>"""
+    return render_page(title="Management Accounts", body=body, show_title=False, main_class="ma-main")
 
 
 @app.post(MANAGEMENT_ACCOUNTS + "/sync")
 def management_accounts_sync(request: Request, year: int = Form(...), form_token: str = Form(...),
-                             month: str = Form("")):
+                             month: str = Form(""), through: str = Form("")):
     if not qbo_monthly_allowed(request, form_token):
         return Response(status_code=403)
     if not 1900 <= year <= management_year():
@@ -6875,13 +6978,13 @@ def management_accounts_sync(request: Request, year: int = Form(...), form_token
     try:
         count = quickbooks.monthly_import(start, end)
     except (requests.RequestException, ValueError, InvalidOperation, TypeError, KeyError, sqlite3.Error, OSError):
-        return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?year={year}&failed=true", 303)
-    return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?year={year}&synced={count}", 303)
+        return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?{urlencode(dict(year=year, through=through, failed='true'))}", 303)
+    return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?{urlencode(dict(year=year, through=through, synced=count))}", 303)
 
 
 @app.post(MANAGEMENT_ACCOUNTS + "/close")
 def management_accounts_close(request: Request, year: int = Form(...), month: str = Form(...),
-                              close: bool = Form(...), form_token: str = Form(...)):
+                              close: bool = Form(...), form_token: str = Form(...), through: str = Form("")):
     if not qbo_monthly_allowed(request, form_token):
         return Response(status_code=403)
     try:
@@ -6891,7 +6994,7 @@ def management_accounts_close(request: Request, year: int = Form(...), month: st
         quickbooks.set_month_closed(month, close)
     except ValueError as exc:
         return PlainTextResponse(str(exc), 400)
-    return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?year={year}", 303)
+    return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?{urlencode(dict(year=year, through=through))}", 303)
 
 
 def qbo_month_date(value):
