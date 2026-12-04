@@ -187,6 +187,54 @@ def final_comparisons(snapshot, rows):
     ]
 
 
+def final_pnl_rows(snapshot):
+    """Full Final statement, with each account shown under its owning subtotal."""
+    year, month = map(int, snapshot["month"].split("-"))
+    end = year * 12 + month - 1
+    start = (year - (month < 4)) * 12 + 3
+    earlier = [snapshot["history"].get(f"{step // 12:04d}-{step % 12 + 1:02d}")
+               for step in range(start, end)]
+    complete = all(report is not None for report in earlier)
+    groups = {code: heading for heading, codes in {
+        **GROUPS, "DIRECT EXPENSE": f"{FREIGHT} {DIRECT_EXPENSE}",
+    }.items() for code in codes.split()}
+    labels = {}
+
+    def summarize_period(report):
+        detail = {}
+        totals, _ = summarize(report, detail, snapshot["mappings"])
+        amounts = {}
+        for account, (code, name, amount) in detail.items():
+            key = ("code", code) if code in groups else ("id", account)
+            heading = groups.get(code, "DIRECT EXPENSE" if code == "FREIGHT" else code)
+            labels[key] = (heading, name)
+            amounts[key] = amounts.get(key, Decimal(0)) + amount
+        return totals, amounts
+
+    earlier_periods = [summarize_period(report) for report in earlier if report is not None]
+    current, current_accounts = summarize_period(snapshot["report"])
+    periods = [*earlier_periods, (current, current_accounts)]
+    totals = []
+    for heading in HEADINGS:
+        percentage = heading == "LABOUR %"
+        annual = None
+        if complete:
+            if percentage:
+                sales = sum(period[0]["INCOME"] for period in periods)
+                annual = sum(period[0]["LABOUR"] for period in periods) / sales if sales else None
+            else:
+                annual = sum(period[0][heading] for period in periods)
+        details = []
+        for key, (group, name) in labels.items():
+            if group != heading:
+                continue
+            amount = current_accounts.get(key, Decimal(0))
+            ytd = sum(period[1].get(key, Decimal(0)) for period in periods) if complete else None
+            details.append((name, amount, ytd))
+        totals.append((heading, current[heading], annual, percentage, sorted(details)))
+    return totals, complete
+
+
 def flash_ytd(snapshot, current):
     """Compare like-for-like fiscal periods from the snapshot's saved history."""
     year, month = map(int, snapshot["month"].split("-"))

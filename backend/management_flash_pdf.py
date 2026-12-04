@@ -6,7 +6,6 @@ from io import BytesIO
 
 from reportlab.lib.colors import HexColor, white
 from reportlab.lib.pagesizes import A4, landscape
-from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
 
 import management_pnl
@@ -79,23 +78,24 @@ def flash_pdf(snapshot):
         return format(value, f"{'+' if signed else ''}.1%") if value is not None else "-"
 
     rows = management_pnl.flash_rows(snapshot)
-    comparison_pages = []
+    statement_pages = []
+    statement_complete = True
     if kind == "Final":
+        statement, statement_complete = management_pnl.final_pnl_rows(snapshot)
         page_rows = []
-        available = 420
-        for heading, flash, actual, change, comment in management_pnl.final_comparisons(snapshot, rows):
-            words = [word[i:i + 44] for word in comment.split() for i in range(0, len(word), 44)]
-            lines = simpleSplit(" ".join(words), "Helvetica", 8, CONTENT - 417)
-            height = max(18, 8 + len(lines) * 10)
-            if page_rows and height > available:
-                comparison_pages.append(page_rows)
+        for heading, actual, annual, is_percent, details in statement:
+            if len(page_rows) >= 27 - bool(details):
+                statement_pages.append(page_rows)
                 page_rows = []
-                available = 420
-            page_rows.append((heading, flash, actual, change, lines, height))
-            available -= height
+            page_rows.append((heading, actual, annual, is_percent, True))
+            for label, month_amount, year_amount in details:
+                if len(page_rows) == 27:
+                    statement_pages.append(page_rows)
+                    page_rows = [(f"{heading} (continued)", None, None, False, True)]
+                page_rows.append((label, month_amount, year_amount, False, False))
         if page_rows:
-            comparison_pages.append(page_rows)
-    page_count = 2 + len(comparison_pages)
+            statement_pages.append(page_rows)
+    page_count = 2 + len(statement_pages)
     metrics = {row[0]: row for row in rows}
     ytd, previous_ytd = management_pnl.flash_ytd(snapshot, {row[0]: row[2] for row in rows})
     cards = (("INCOME", "Sales"), ("GP", "Gross profit"), ("PROFIT AFTER TAX", "Net profit"))
@@ -213,25 +213,30 @@ def flash_pdf(snapshot):
             text(x + card_width - 10, top, number(value), 8, is_current, right=True, max_width=46)
     text(MARGIN, 536, "A dash indicates an unavailable or inapplicable comparison.", 9, False, MUTED)
     pdf.showPage()
-    for page_number, page_rows in enumerate(comparison_pages, 3):
+    for page_number, page_rows in enumerate(statement_pages, 3):
         page_header(page_number)
-        text(MARGIN, 83, "Changes since Flash", 13, True)
-        text(MARGIN, 101, "Final minus issued Flash." if snapshot.get("flash") else
-             "There is no comparable issued Flash for this month.", 9, False, MUTED)
+        text(MARGIN, 83, "Full Profit & Loss", 13, True)
+        explanation = "Month and financial year to date"
+        if not statement_complete:
+            explanation = "YTD unavailable because one or more preceding months have not been synced."
+        if management_pnl.summarize(snapshot["report"], mappings=snapshot["mappings"])[1]:
+            explanation += " Unmapped accounts are excluded."
+        text(MARGIN, 101, explanation, 9, False, MUTED, max_width=CONTENT)
         rect(MARGIN, 119, CONTENT, 20, PALE)
-        for label, offset in (("Reporting line", 8), ("Issued Flash", 174), ("Final", 251),
-                              ("Change", 326), ("Comment", 404)):
-            text(MARGIN + offset, 125, label, 8, True)
-        top = 139
-        for i, (heading, flash, actual, change, lines, height) in enumerate(page_rows):
+        month_x = MARGIN + CONTENT - 137
+        ytd_x = WIDTH - MARGIN - 10
+        text(MARGIN + 8, 125, "Reporting line / Account", 8, True)
+        text(month_x, 125, "Month", 8, True, right=True)
+        text(ytd_x, 125, "YTD", 8, True, right=True)
+        for i, (heading, actual, annual, is_percent, section) in enumerate(page_rows):
+            top = 139 + i * 15
             highlight = heading in {"GP", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"}
-            rect(MARGIN, top, CONTENT, height, PALE if i % 2 or highlight else white)
-            text(MARGIN + 8, top + 4, heading, 8, highlight, max_width=160)
-            for offset, value in zip((237, 312, 389), (flash, actual, change)):
-                text(MARGIN + offset, top + 4, number(value, 2), 8, highlight, right=True)
-            for line, value in enumerate(lines):
-                text(MARGIN + 404, top + 4 + 10 * line, value, 8)
-            top += height
+            ink = white if highlight else DARK
+            rect(MARGIN, top, CONTENT, 15, BLUE if highlight else PALE if section or i % 2 else white)
+            text(MARGIN + (8 if section else 20), top + 3, heading, 8, section, ink, max_width=CONTENT - 280)
+            for x, value in ((month_x, actual), (ytd_x, annual)):
+                shown = percent(value) if is_percent else number(value, 2)
+                text(x, top + 3, shown, 8, section, ink, right=True)
         pdf.showPage()
     pdf.save()
     return stream.getvalue()
