@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 import re
+from statistics import median
 
 from quickbooks import report_lines
 
@@ -121,7 +122,7 @@ def flash_ytd(snapshot, current):
                 return None
             values.append(summarize(raw, mappings=snapshot["mappings"])[0])
         return {heading: sum(row[heading] for row in values)
-                for heading in ("INCOME", "GP", "PROFIT AFTER TAX")}
+                for heading in ("INCOME", "COST OF GOODS SOLD", "GP", "PROFIT AFTER TAX")}
 
     return accumulate(range(start, end), current), accumulate(range(start - 12, end - 11))
 
@@ -197,7 +198,48 @@ def flash_insights(snapshot):
     )
 
 
-def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date, bridge):
+def _unusual_flash_accounts(snapshot, history_reports, history_totals, current_sales):
+    """Rank material movements outside an account's usual monthly range."""
+    mappings = snapshot["mappings"]
+    cost_codes = set(GROUPS["COST OF GOODS SOLD"].split()) | {"COST OF GOODS SOLD"}
+    labels = {}
+
+    def accounts(report, estimates=None):
+        detail = {}
+        summarize(report, detail, mappings, estimates)
+        amounts = {}
+        for account, (code, label, amount) in detail.items():
+            if code in ANNUAL_POSTING_CODES:
+                continue
+            # Account numbers also match comparative periods where QuickBooks IDs changed.
+            key = ("code", code) if code in KNOWN_CODES else ("id", account)
+            labels[key] = (label, code)
+            amounts[key] = amounts.get(key, Decimal(0)) + amount
+        return amounts
+
+    history = [accounts(report) for report in history_reports]
+    current = accounts(snapshot["report"], snapshot["estimates"])
+    monthly_sales = [row["INCOME"] for row in history_totals]
+    materiality = max(Decimal(100), abs(current_sales) * Decimal("0.005"))
+    exceptions = []
+    for key, (label, code) in labels.items():
+        actual = current.get(key, Decimal(0))
+        values = [period.get(key, Decimal(0)) for period in history]
+        adjusted = code in cost_codes
+        if adjusted:
+            if current_sales <= 0 or any(sales <= 0 for sales in monthly_sales):
+                continue
+            values = [value * current_sales / sales for value, sales in zip(values, monthly_sales)]
+        usual = median(values)
+        deviation = median(abs(value - usual) for value in values)
+        change = actual - usual
+        cutoff = max(materiality, abs(usual) * Decimal("0.10"), deviation * 3)
+        if abs(change) >= cutoff:
+            exceptions.append((label, actual, usual, change, adjusted))
+    return sorted(exceptions, key=lambda item: (-abs(item[3]), item[0]))
+
+
+def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date):
     """Summarize the verified figures without inferring causes from ledger data."""
     current = {row[0]: row[2] for row in rows}
     previous = {row[0]: row[4][0] for row in rows}
@@ -227,16 +269,48 @@ def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date, bridge
             output += " The matching prior-year figures are unavailable."
         return output
 
+    def cost_rate(actual, baseline, period_label):
+        sales = actual["INCOME"]
+        baseline_sales = baseline["INCOME"]
+        if sales <= 0 or baseline_sales <= 0:
+            return ""
+        actual_cost = actual["COST OF GOODS SOLD"]
+        baseline_rate = baseline["COST OF GOODS SOLD"] / baseline_sales
+        rate = actual_cost / sales
+        points = (rate - baseline_rate) * 100
+        prefix = f" Cost of sales was {rate:.1%} of sales versus {baseline_rate:.1%} {period_label}"
+        if abs(points) < Decimal("0.05"):
+            return prefix + ", broadly in line after allowing for the change in sales."
+        excess = actual_cost - sales * baseline_rate
+        return (prefix + f" ({points:+.1f} percentage points), or {money(abs(excess))} "
+                f"{'above' if excess > 0 else 'below'} what the comparison rate implies at this sales level.")
+
     ytd_text = (results(year_to_date, previous_year_to_date) if year_to_date is not None else
                 "YTD figures are unavailable because one or more months in the financial year have not been synced.")
+    if year_to_date is not None and previous_year_to_date is not None:
+        ytd_text += cost_rate(year_to_date, previous_year_to_date, "in the same YTD period last year")
     month_text = results(current, previous)
-    if bridge:
-        increases = [(label, change) for label, change in bridge if change > 0]
-        decreases = [(label, change) for label, change in bridge if change < 0]
-        if increases:
-            label, change = max(increases, key=lambda item: item[1])
-            month_text += f" The largest positive contribution was {label.lower()} at {money(change)}."
-        if decreases:
-            label, change = min(decreases, key=lambda item: item[1])
-            month_text += f" The largest drag was {label.lower()} at {money(abs(change))}."
+    year, month = map(int, snapshot["month"].split("-"))
+    end = year * 12 + month - 1
+    raw_history = [snapshot["history"].get(f"{step // 12:04d}-{step % 12 + 1:02d}")
+                   for step in range(end - 12, end)]
+    if all(report is not None for report in raw_history):
+        history = [summarize(report, mappings=snapshot["mappings"])[0] for report in raw_history]
+        baseline = {heading: sum(period[heading] for period in history) / 12
+                    for heading in ("INCOME", "COST OF GOODS SOLD")}
+        month_text += cost_rate(current, baseline, "over the preceding 12 months")
+        exceptions = _unusual_flash_accounts(snapshot, raw_history, history, current["INCOME"])
+        if exceptions:
+            lines = []
+            for label, actual, usual, change, adjusted in exceptions[:3]:
+                basis = "sales-adjusted typical month" if adjusted else "typical month"
+                lines.append(f"{label} was {money(actual)}, {money(abs(change))} "
+                             f"{'above' if change > 0 else 'below'} its {basis} of {money(usual)}")
+            month_text += " " + ". ".join(lines) + "."
+            if len(exceptions) > 3:
+                month_text += f" {len(exceptions) - 3} other accounts also fell outside their usual range."
+        else:
+            month_text += " No account movements stood out against the preceding 12 months."
+    else:
+        month_text += " The prior 12-month comparison is unavailable."
     return (("Year to date", ytd_text), ("Current month", month_text))

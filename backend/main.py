@@ -7151,7 +7151,7 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
                          + tile_period("YTD", year_value, year_share, year_previous, year_variance)
                          + "</div></div>")
         cost_of_sales, (freight, freight_averages), overheads, bridge = management_pnl.flash_insights(snapshot)
-        commentary = management_pnl.flash_commentary(snapshot, results, ytd, prior_ytd, bridge)
+        commentary = management_pnl.flash_commentary(snapshot, results, ytd, prior_ytd)
         commentary_panel = ('<section class="flash-commentary"><h3>Performance summary</h3>'
                             + "".join(f'<p><strong>{heading}</strong> {escape(paragraph)}</p>'
                                       for heading, paragraph in commentary) + "</section>")
@@ -7262,14 +7262,14 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         <span class="flash-status">{'Issued · locked' if issued else 'Draft'}</span>
         <span>Figures in {escape(snapshot["currency"]) or "report currency"}</span>
         <a class="button secondary flash-export" href="{url}/pdf?month={month}">Export PDF</a></div>
-        <div class="flash-kpis">{''.join(cards)}</div>{commentary_panel}{graphic}
+        <div class="flash-kpis">{''.join(cards)}</div>{graphic}
         {account_panel}
         <h3 class="flash-detail-title">Reporting detail</h3>
         <div class="flash-scroll flash-report-detail"><table><thead><tr><th>Reporting line</th>
           <th>Flash</th><th>Prior year</th><th>% of sales</th><th>YoY variance</th><th>Vs 12-month avg.</th>
           </tr></thead><tbody>{''.join(report_rows)}</tbody></table></div>
         <div class="flash-history-charts" role="group" aria-label="Three-year comparison">{"".join(comparison_cards)}</div>
-        {issue}</section>"""
+        {commentary_panel}{issue}</section>"""
     body += """<style>
         main.flash-main {max-width:1680px}
         .flash-header {display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap;padding:12px 16px}
