@@ -136,13 +136,11 @@ def flash_insights(snapshot):
     history = [snapshot["history"].get(f"{step // 12:04d}-{step % 12 + 1:02d}")
                for step in range(end - 12, end)]
     history_accounts = []
-    history_totals = []
     if all(report is not None for report in history):
         for report in history:
             accounts = {}
-            totals, _ = summarize(report, accounts, mappings)
+            summarize(report, accounts, mappings)
             history_accounts.append(accounts)
-            history_totals.append(totals)
 
     def movements(headings, codes):
         if not history_accounts:
@@ -161,17 +159,25 @@ def flash_insights(snapshot):
                 moves.append((label, value, average))
         return sorted(moves, key=lambda row: (-abs(row[1] - row[2]), row[0]))[:6]
 
-    def share(cost, sales):
-        return cost / sales if sales else None
-
-    ratios = {
-        "month": share(current["COST OF GOODS SOLD"], current["INCOME"]),
-        "prior": share(prior["COST OF GOODS SOLD"], prior["INCOME"]) if prior else None,
-        "rolling": share(sum(row["COST OF GOODS SOLD"] for row in history_totals),
-                         sum(row["INCOME"] for row in history_totals)) if history_totals else None,
-    }
     overheads = ("EQUIPMENT EXPENSE", "PAYROLL COSTS", "PREMISES EXPENSES",
                  "SALES & MARKETING EXPENSE", "OTHER EXPENSES")
+
+    def freight_totals(accounts):
+        amounts = dict.fromkeys(FREIGHT.split(), Decimal(0))
+        for code, _, amount in accounts.values():
+            if code in amounts:
+                amounts[code] += amount
+        # QuickBooks presents invoiced freight as a credit in this P&L.
+        revenue = -amounts["5760"]
+        cost = amounts["5765"]
+        other = amounts["5752"]
+        sold_profit = revenue - cost
+        return revenue, cost, sold_profit, other, sold_profit - other
+
+    freight = freight_totals(current_accounts)
+    averages = None
+    if history_accounts:
+        averages = tuple(sum(period) / 12 for period in zip(*(freight_totals(accounts) for accounts in history_accounts)))
     bridge = [
         (label, (current[key] - prior[key]) * sign)
         for label, key, sign in (
@@ -181,8 +187,8 @@ def flash_insights(snapshot):
         )
     ] if prior else None
     return (
-        ratios,
-        movements(("FREIGHT", "DIRECT EXPENSE"), f"{FREIGHT} {DIRECT_EXPENSE}"),
+        movements(("COST OF GOODS SOLD",), GROUPS["COST OF GOODS SOLD"]),
+        (freight, averages),
         movements(overheads, " ".join(GROUPS[group] for group in overheads)),
         bridge,
     )

@@ -7150,7 +7150,7 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
                          + tile_period("Month", value, share, comparisons[0], yoy)
                          + tile_period("YTD", year_value, year_share, year_previous, year_variance)
                          + "</div></div>")
-        ratios, direct, overheads, bridge = management_pnl.flash_insights(snapshot)
+        cost_of_sales, (freight, freight_averages), overheads, bridge = management_pnl.flash_insights(snapshot)
         movements = bridge or []
         magnitude = max((abs(change) for _, change in movements), default=Decimal(0))
         bars = []
@@ -7185,17 +7185,25 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
             return (f'<section><h3>{title}</h3><p>Largest movements vs the prior 12-month average</p>'
                     f'{content}</section>')
 
-        ratio_rows = []
-        for key, label in (("prior", "Same month last year"), ("rolling", "Previous 12 months")):
-            ratio = ratios[key]
-            delta = (ratios["month"] - ratio) * 100 if ratios["month"] is not None and ratio is not None else None
-            badge = cost_badge(delta, f"{delta:+.1f} pp") if delta is not None else ""
-            ratio_rows.append(f'<li><strong>{label}</strong><span>{cell(ratio, True)} {badge}</span></li>')
+        freight_rows = []
+        for index, label in enumerate(("5760 Freight income", "5765 Cost of freight sold",
+                                       "Profit on freight sold", "5752 Other freight expenses", "Overall freight profit")):
+            value = freight[index]
+            prior_text = ""
+            if freight_averages is not None:
+                average = freight_averages[index]
+                change = value - average
+                cost_change = change if index in (1, 3) else -change
+                badge = cost_badge(cost_change, f"{change / abs(average):+.1%}" if average else tile_money(change, True))
+                prior_text = f' <small>vs {tile_money(average)}</small> {badge}'
+            total_class = ' class="flash-freight-total"' if index in (2, 4) else ""
+            freight_rows.append(f'<li{total_class}><strong>{label}</strong>'
+                                f'<span>{tile_money(value)}{prior_text}</span></li>')
+        freight_caption = "Flash month vs the prior 12-month average" if freight_averages is not None else "Flash month"
         graphic = f"""<div class="flash-insights">
-          <section><h3>Cost of sales</h3><p>Cost of sales as a share of sales</p>
-            <ul class="flash-insight-list"><li><strong>Flash month</strong>
-              <strong>{cell(ratios["month"], True)}</strong></li>{''.join(ratio_rows)}</ul></section>
-          {movement_panel("Direct expenses", direct)}
+          {movement_panel("Cost of sales", cost_of_sales)}
+          <section><h3>Freight</h3><p>{freight_caption}</p>
+            <ul class="flash-insight-list">{"".join(freight_rows)}</ul></section>
           {movement_panel("Overheads", overheads)}
           <section class="flash-movements"><h3>Net profit vs last year</h3>
             <p>Contribution to the change in after-tax profit</p>{bridge_rows}</section>
@@ -7306,6 +7314,7 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         .flash-insight-list {list-style:none;margin:0;padding:0}
         .flash-insight-list li,.flash-insights .flash-bridge-total {display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 10px;border-top:1px solid var(--border);padding:5px 0;font-size:13px}
         .flash-insight-list small {color:var(--muted)}
+        .flash-insight-list .flash-freight-total {background:var(--surface-inset);font-weight:700}
         .flash-insights .flash-bridge-total {margin:8px 0 0;color:inherit}
         .flash-movements ul {list-style:none;padding:0;margin:0;display:grid;gap:5px}
         .flash-movements li {display:grid;grid-template-columns:minmax(86px,1fr) 2fr minmax(56px,auto);align-items:center;gap:8px;font-size:13px}
