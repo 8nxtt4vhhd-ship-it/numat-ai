@@ -7114,16 +7114,45 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
                     f'<input name="value" {label} value="{escape(entry, quote=True)}">'
                     f'<button name="action" value="{action}">Save</button></form>')
 
-        report_rows = []
-        for heading, original, estimate, share, comparisons, yoy, rolling in management_pnl.flash_rows(snapshot):
+        results = management_pnl.flash_rows(snapshot)
+        by_heading = {row[0]: row for row in results}
+        cards = []
+        for key, label in (("INCOME", "Income"), ("GP", "Gross profit"), ("PROFIT AFTER TAX", "Profit after tax")):
+            _, _, value, share, _, yoy, _ = by_heading[key]
+            comparison = f"{yoy:+.1%} year on year" if yoy is not None else "Prior-year comparison unavailable"
+            margin = f" · {share:.1%} of sales" if share is not None else ""
+            cards.append(f'<div class="flash-kpi"><span>{label}</span><strong>{value:,.0f}</strong>'
+                         f'<small>{comparison}{margin}</small></div>')
+        movements = []
+        for key, label in (("INCOME", "Income"), ("GP", "Gross profit"),
+                           ("OVERHEAD TOTAL", "Overheads"), ("PROFIT AFTER TAX", "Profit after tax")):
+            _, _, value, _, (prior, *_), _, _ = by_heading[key]
+            if prior is not None:
+                movements.append((label, value - prior))
+        magnitude = max((abs(change) for _, change in movements), default=Decimal(0))
+        bars = []
+        for label, change in movements:
+            width = abs(change) / magnitude * 50 if magnitude else Decimal(0)
+            left = 50 - width if change < 0 else 50
+            bars.append(f'<li><span>{label}</span><span class="flash-track" aria-hidden="true">'
+                        f'<i class="{"flash-negative" if change < 0 else ""}" style="left:{left:.3f}%;width:{width:.3f}%"></i>'
+                        f'</span><strong>{change:+,.0f}</strong></li>')
+        graphic = (f'<section class="flash-movements"><h3>Change from the same month last year</h3>'
+                   f'<ul>{"".join(bars)}</ul></section>') if bars else ""
+        report_rows, history_rows = [], []
+        for heading, original, estimate, share, comparisons, yoy, rolling in results:
             note = snapshot["notes"].get(heading, "")
             notes = escape(note) if issued else editor(
                 "note", heading, note, f'aria-label="Notes for {escape(heading)}" maxlength="2000"',
             )
-            numbers = "".join(f"<td>{cell(value)}</td>" for value in (original, estimate, *comparisons))
-            report_rows.append(f'<tr><th scope="row">{escape(heading)}</th>{numbers}'
+            highlight = "flash-total" if heading in {"GP", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"} else ""
+            numbers = (f'<td>{cell(original)}</td><td class="flash-value">{cell(estimate)}</td>'
+                       f'<td>{cell(comparisons[0])}</td>')
+            report_rows.append(f'<tr class="{highlight}"><th scope="row">{escape(heading)}</th>{numbers}'
                                f'<td>{cell(share, True)}</td><td>{cell(yoy, True)}</td><td>{cell(rolling, True)}</td>'
-                               f'<td>{notes}</td></tr>')
+                               f'<td class="flash-note">{notes}</td></tr>')
+            history_rows.append(f'<tr><th scope="row">{escape(heading)}</th>'
+                                + "".join(f'<td>{cell(value)}</td>' for value in comparisons) + "</tr>")
         accounts = []
         for account, (group, label, amount) in quickbooks.report_lines(snapshot["report"]).items():
             estimate = snapshot["estimates"].get(account, "")
@@ -7134,17 +7163,22 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
                             f'<td>{cell(Decimal(amount))}</td><td>{edit}</td></tr>')
         issue = "" if issued else (f'<form method="post" action="{url}">{form}'
                                   '<button name="action" value="issue">Issue Flash</button></form>')
-        body += f"""<section class="panel"><div class="flash-period"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
-        <span>{'Issued · locked' if issued else 'Draft'} · {escape(snapshot["currency"])}
-          · A dash indicates an unavailable or inapplicable comparison.</span></div>
-        <details {"open" if not issued else ""}><summary>Account estimates</summary>
+        body += f"""<section class="panel flash-report"><div class="flash-period"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
+        <span class="flash-status">{'Issued · locked' if issued else 'Draft'}</span>
+        <span>Figures in {escape(snapshot["currency"]) or "report currency"}</span></div>
+        <div class="flash-kpis">{''.join(cards)}</div>{graphic}
+        <details class="flash-disclosure"><summary>Account estimates</summary>
           {'<p>Enter a replacement amount and save. Clear the field to use the snapshot figure.</p>' if not issued else ''}
           <div class="flash-scroll"><table><thead><tr><th>Account</th><th>QuickBooks section</th>
           <th>Snapshot</th><th>Estimate</th></tr></thead><tbody>{''.join(accounts)}</tbody></table></div></details>
-        <div class="flash-scroll"><table><thead><tr><th>Reporting line</th><th>P&amp;L snapshot</th>
-          <th>Flash</th><th>Prior year</th><th>2 years ago</th><th>3 years ago</th>
-          <th>% of sales</th><th>YoY variance</th><th>Vs prior 12-month average</th><th>Notes</th>
-          </tr></thead><tbody>{''.join(report_rows)}</tbody></table></div>{issue}</section>"""
+        <h3 class="flash-detail-title">Reporting detail</h3>
+        <div class="flash-scroll flash-report-detail"><table><thead><tr><th>Reporting line</th><th>P&amp;L snapshot</th>
+          <th>Flash</th><th>Prior year</th><th>% of sales</th><th>YoY variance</th><th>Vs 12-month avg.</th><th>Notes</th>
+          </tr></thead><tbody>{''.join(report_rows)}</tbody></table></div>
+        <details class="flash-disclosure"><summary>Three-year comparison</summary>
+          <div class="flash-scroll"><table><thead><tr><th>Reporting line</th><th>Prior year</th>
+          <th>2 years ago</th><th>3 years ago</th></tr></thead><tbody>{''.join(history_rows)}</tbody></table></div>
+        </details>{issue}</section>"""
     body += """<style>
         main.flash-main {max-width:1680px}
         .flash-header {display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap;padding:12px 16px}
@@ -7160,6 +7194,26 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
         .flash-main .flash-controls select {width:142px}
         .flash-period {display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;margin-bottom:8px}
         .flash-period span {color:var(--muted);font-size:13px}
+        .flash-period .flash-status {border-radius:99px;padding:2px 8px;background:var(--surface-inset);font-weight:700}
+        .flash-kpis {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:10px;margin:12px 0}
+        .flash-kpi {display:grid;gap:3px;padding:10px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-inset)}
+        .flash-kpi span,.flash-kpi small {color:var(--muted)}
+        .flash-kpi strong {font-size:1.55rem;line-height:1.2;font-variant-numeric:tabular-nums}
+        .flash-movements {max-width:680px;margin:16px 0}
+        .flash-movements h3,.flash-detail-title {margin:0 0 7px;font-size:1rem}
+        .flash-movements ul {list-style:none;padding:0;margin:0;display:grid;gap:5px}
+        .flash-movements li {display:grid;grid-template-columns:minmax(86px,1fr) 2fr minmax(56px,auto);align-items:center;gap:8px;font-size:13px}
+        .flash-movements strong {text-align:right;font-variant-numeric:tabular-nums}
+        .flash-track {position:relative;height:10px;background:var(--surface-inset);border-radius:3px}
+        .flash-track::after {content:"";position:absolute;left:50%;height:100%;border-left:1px solid var(--muted)}
+        .flash-track i {position:absolute;top:1px;bottom:1px;background:var(--blue);border-radius:2px}
+        .flash-track i.flash-negative {background:var(--muted)}
+        .flash-disclosure {margin:10px 0}
+        .flash-disclosure summary {color:var(--blue);font-weight:600;cursor:pointer}
+        .flash-report-detail td {font-size:.875rem}
+        .flash-report-detail .flash-value {font-weight:700;background:var(--surface-inset)}
+        .flash-report-detail tr.flash-total > * {background:var(--blue);color:white;font-weight:700}
+        .flash-report-detail td.flash-note {text-align:left;white-space:normal;min-width:8rem;max-width:22rem;overflow-wrap:anywhere}
         .flash-edit {flex-wrap:nowrap;align-items:center;gap:5px;margin:0}
         .flash-main .flash-edit input,.flash-main .flash-edit button {
           box-sizing:border-box;height:27px;min-height:27px;margin:0;padding:2px 7px;font-size:12px;line-height:1.2
