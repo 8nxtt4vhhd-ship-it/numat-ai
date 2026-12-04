@@ -6812,8 +6812,7 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         if percent:
             return f"{value:.1%}"
         whole_dollars = round(value)
-        sign = "-" if whole_dollars < 0 else ""
-        return f"{sign}${abs(whole_dollars):,}"
+        return f"{whole_dollars:,}"
 
     summaries, flags, currencies = {}, [], set()
     details = {}
@@ -6897,6 +6896,10 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
                          'Connect QuickBooks in <a href="/admin/integrations/quickbooks">System Settings</a> before syncing.')
     month_options = "".join(f'<option value="{key}"{" selected" if key == through else ""}>{period:%b %Y}</option>'
                             for key, period in available.items())
+    historical_sync_options = "".join(
+        f'<option value="fy:{previous}">{previous}–{previous + 1} · open months</option>'
+        for previous in range(current - 1, max(1899, current - 11), -1) if previous != year
+    )
     expand = '<button class="ma-toggle ma-expand" type="button">Expand all</button>' if account_index else ""
     body = f"""<div class="ma-page">
       <header class="ma-card ma-bar"><h1>Management Accounts</h1>
@@ -6909,13 +6912,16 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
       <p>{connection_status} {escape(", ".join(sorted(currencies)))}</p></div>
       <form class="ma-controls" method="post" action="{MANAGEMENT_ACCOUNTS}/sync">{form}
         <label>Sync period <select name="month"><option value="">Open months in this year</option>
+        <optgroup label="Months in selected year">
         {''.join(f'<option value="{key}">{month:%b %Y}</option>' for key, month in available.items()
-                  if not cached.get(key, (None, False))[1])}
+                  if not cached.get(key, (None, False))[1])}</optgroup>
+        <optgroup label="Previous financial years">{historical_sync_options}</optgroup>
         </select></label>
         <button class="button secondary" {"" if connected else "disabled"}>Sync data</button></form></div>
       {f'<p role="status">{escape(message)}</p>' if message else ''}
       {warning}
       {expand}
+      <p class="ma-units">Figures in USD</p>
       <div class="ma-scroll"><table><thead><tr><th scope="col">Reporting line</th>{month_headers}
         <th scope="col">{"YTD" if year == current or len(months) < 12 else "Year total"}</th></tr></thead>
       <tbody>{''.join(rows)}</tbody><tfoot><tr><th scope="row">Month status</th>{''.join(statuses)}
@@ -6936,7 +6942,9 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         .ma-page table {{ width:100%; }}
         .ma-page th,.ma-page td {{ padding:4px 10px; line-height:1.35; vertical-align:middle; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
         .ma-page th:first-child {{ text-align:left; min-width:215px; }}
+        .ma-page tbody td:not(:last-child) {{ font-size:0.875rem; }}
         .ma-page tbody td:last-child {{ font-weight:700; }}
+        .ma-units {{ margin:8px 0 0; color:var(--muted); font-size:13px; }}
         .ma-page .ma-total > * {{ background:var(--blue); color:white; font-weight:700; }}
         .ma-page .ma-detail > * {{ background:var(--surface-inset); font-weight:400; }}
         .ma-page .ma-detail th {{ padding-left:28px; }}
@@ -6981,6 +6989,11 @@ def management_accounts_sync(request: Request, year: int = Form(...), form_token
         return Response(status_code=403)
     if not 1900 <= year <= management_year():
         return PlainTextResponse("Choose a valid financial year.", 400)
+    if month.startswith("fy:"):
+        historical_year = month.removeprefix("fy:")
+        if not re.fullmatch(r"[0-9]{4}", historical_year) or not 1900 <= int(historical_year) < management_year():
+            return PlainTextResponse("Choose a valid previous financial year.", 400)
+        year, month, through = int(historical_year), "", ""
     start, end = date(year, 4, 1), min(date(year + 1, 3, 1), date.today().replace(day=1))
     if month:
         try:
