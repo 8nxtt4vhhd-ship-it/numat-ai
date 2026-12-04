@@ -6793,6 +6793,7 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
     options = "".join(f'<option value="{i}"{" selected" if year == i else ""}>{i}–{i + 1}</option>'
                       for i in range(current, 1899, -1))
     cached = quickbooks.cached_year(year)
+    mappings = quickbooks.account_mappings()
     months = [date(year + (month < 4), month, 1) for month in (*range(4, 13), 1, 2, 3)]
     months = [month for month in months if month <= date.today()]
     available = {month.isoformat()[:7]: month for month in months}
@@ -6816,10 +6817,17 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         if header.get("Currency"):
             currencies.add(header["Currency"])
         details[key] = {}
-        data, unmapped = management_pnl.summarize(report, details[key])
+        data, unmapped = management_pnl.summarize(report, details[key], mappings)
         summaries[key] = data
-        for label, amount in unmapped:
-            flags.append(f"<li>{key} · {escape(label)} · {amount:,.2f}</li>")
+        for account, label, amount in unmapped:
+            choices = "".join(f'<option value="{escape(heading)}">{escape(heading.title())}</option>'
+                              for heading in management_pnl.MAPPING_HEADINGS)
+            flags.append(f"""<li><form class="ma-controls" method="post" action="{MANAGEMENT_ACCOUNTS}/map">
+                {form}<input type="hidden" name="month" value="{key}">
+                <input type="hidden" name="account" value="{escape(account)}">
+                <label>{key} · {escape(label)} · {amount:,.2f}
+                    <select name="heading" required><option value="">Choose reporting heading</option>{choices}</select>
+                </label><button class="button secondary">Save mapping</button></form></li>""")
         empty = any(option.get("Name") == "NoReportData" and str(option.get("Value")).lower() == "true"
                     for option in header.get("Option", []))
         action = "Reopen" if closed else "Close"
@@ -6850,7 +6858,9 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         if summaries and len(currencies) <= 1:
             ytd = (total("LABOUR") / total("INCOME") if total("INCOME") else None) if percent else total(heading)
         codes = groups.get(heading, "").split()
-        accounts = sorted((label, account) for account, (code, label) in account_index.items() if code in codes)
+        detail_groups = {heading, "FREIGHT"} if heading == "DIRECT EXPENSE" else {heading}
+        accounts = sorted((label, account) for account, (code, label) in account_index.items()
+                          if code in codes or code in detail_groups)
         group = f"pnl-group-{index}"
         label = escape(heading)
         if accounts:
@@ -6980,6 +6990,25 @@ def management_accounts_sync(request: Request, year: int = Form(...), form_token
     except (requests.RequestException, ValueError, InvalidOperation, TypeError, KeyError, sqlite3.Error, OSError):
         return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?{urlencode(dict(year=year, through=through, failed='true'))}", 303)
     return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?{urlencode(dict(year=year, through=through, synced=count))}", 303)
+
+
+@app.post(MANAGEMENT_ACCOUNTS + "/map")
+def management_accounts_map(request: Request, year: int = Form(...), month: str = Form(...),
+                            account: str = Form(...), heading: str = Form(...),
+                            form_token: str = Form(...), through: str = Form("")):
+    if not qbo_monthly_allowed(request, form_token):
+        return Response(status_code=403)
+    try:
+        period = qbo_month_date(month)
+        if period.year - (period.month < 4) != year or heading not in management_pnl.MAPPING_HEADINGS:
+            raise ValueError("Choose a reporting heading for an account in the selected financial year.")
+        quickbooks.save_account_mapping(
+            month, account, heading,
+            lambda report: {item[0] for item in management_pnl.summarize(report)[1]},
+        )
+    except ValueError as exc:
+        return PlainTextResponse(str(exc), 400)
+    return RedirectResponse(f"{MANAGEMENT_ACCOUNTS}?{urlencode(dict(year=year, through=through))}", 303)
 
 
 @app.post(MANAGEMENT_ACCOUNTS + "/close")

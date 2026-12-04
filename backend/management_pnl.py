@@ -27,10 +27,12 @@ HEADINGS = (
 KNOWN_CODES = {
     code for codes in (*GROUPS.values(), FREIGHT, DIRECT_EXPENSE) for code in codes.split()
 }
+MAPPING_HEADINGS = (*GROUPS, "FREIGHT", "DIRECT EXPENSE")
 
 
-def summarize(report, detail=None):
+def summarize(report, detail=None, mappings=None):
     amounts = dict.fromkeys(KNOWN_CODES, Decimal(0))
+    extra = dict.fromkeys(MAPPING_HEADINGS, Decimal(0))
     unmapped = []
     for account_id, (_, label, value) in report_lines(report).items():
         match = re.match(r"^\s*(\d+(?:\.\d+)?)(?=\s|$|[-:])", label)
@@ -39,15 +41,24 @@ def summarize(report, detail=None):
             if detail is not None:
                 detail[account_id] = (match[1], label, Decimal(value))
         else:
-            unmapped.append((label, Decimal(value)))
+            heading = (mappings or {}).get(account_id)
+            if not heading and match and match[1] == "7550":
+                heading = "OTHER EXPENSES"
+            if heading in extra:
+                extra[heading] += Decimal(value)
+                if detail is not None:
+                    detail[account_id] = (heading, label, Decimal(value))
+            else:
+                unmapped.append((account_id, label, Decimal(value)))
 
     def total(codes):
         return sum((amounts[code] for code in codes.split()), Decimal(0))
 
-    result = {heading: total(codes) for heading, codes in GROUPS.items()}
-    result["FREIGHT"] = -total(FREIGHT)
+    result = {heading: total(codes) + extra[heading] for heading, codes in GROUPS.items()}
+    freight = total(FREIGHT) + extra["FREIGHT"]
+    result["FREIGHT"] = -freight
     result["5100 DIRECT LABOR"] = result["LABOUR"] = amounts["5100"]
-    result["DIRECT EXPENSE"] = total(FREIGHT) + total(DIRECT_EXPENSE)
+    result["DIRECT EXPENSE"] = freight + total(DIRECT_EXPENSE) + extra["DIRECT EXPENSE"]
     result["GP"] = result["INCOME"] - result["COST OF GOODS SOLD"] - result["DIRECT EXPENSE"]
     result["OVERHEAD TOTAL"] = sum(result[heading] for heading in (
         "EQUIPMENT EXPENSE", "PAYROLL COSTS", "PREMISES EXPENSES",

@@ -86,6 +86,12 @@ def _store():
                 PRIMARY KEY (client_id, realm, month)
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS account_mapping (
+                client_id TEXT NOT NULL, realm TEXT NOT NULL, account TEXT NOT NULL, heading TEXT NOT NULL,
+                PRIMARY KEY (client_id, realm, account)
+            )
+        """)
     except sqlite3.Error:
         db.close()
         raise
@@ -172,6 +178,39 @@ def cached_year(start_year):
             LEFT JOIN closed_month AS c USING(client_id, realm, month)
             WHERE m.client_id = ? AND m.month BETWEEN ? AND ?
         """, (settings()[0], f"{start_year:04d}-04", f"{start_year + 1:04d}-03"))}
+
+
+def account_mappings():
+    if not connected():
+        return {}
+    with closing(_store()) as db:
+        return dict(db.execute("""
+            SELECT account, heading FROM account_mapping
+            JOIN connection USING(client_id, realm) WHERE client_id = ?
+        """, (settings()[0],)))
+
+
+def save_account_mapping(month, account, heading, allowed_accounts):
+    with closing(_store()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        realm = _active_realm(db)
+        record = _month_record(db, month)
+        if not realm or not record or account not in allowed_accounts(json.loads(record[0])):
+            raise ValueError("This account is no longer available to map.")
+        key = (settings()[0], realm[0], account)
+        if db.execute("""
+            SELECT 1 FROM closed_month AS c JOIN monthly AS m USING(client_id, realm, month)
+            WHERE c.client_id = ? AND c.realm = ?
+        """, key[:2]).fetchone():
+            reports = db.execute("""
+                SELECT actual FROM closed_month AS c JOIN monthly AS m USING(client_id, realm, month)
+                WHERE c.client_id = ? AND c.realm = ?
+            """, key[:2])
+            if any(account in report_lines(json.loads(raw)) for (raw,) in reports):
+                raise ValueError("Reopen affected closed months before mapping this account.")
+        result = db.execute("INSERT OR IGNORE INTO account_mapping VALUES (?, ?, ?, ?)", (*key, heading))
+        if not result.rowcount:
+            raise ValueError("This account has already been mapped. Refresh the page.")
 
 
 def set_month_closed(month, close):
