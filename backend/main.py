@@ -7067,7 +7067,13 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
     token = request.session.setdefault("qbo_form_token", secrets.token_urlsafe(32))
     months = [key for key in quickbooks.months() if f"{year:04d}-04" <= key <= f"{year + 1:04d}-03"]
     if month and month not in months:
-        return PlainTextResponse("Sync this month on the P&L first.", 404)
+        try:
+            selected = qbo_month_date(month)
+        except ValueError:
+            return PlainTextResponse("Choose a valid Flash month.", 400)
+        if selected.year - (selected.month < 4) == year:
+            return PlainTextResponse("Sync this month on the P&L first.", 404)
+        month = ""
     default_month = next((key for key in months if key < date.today().isoformat()[:7]), "")
     month = month or default_month or (months[0] if months else "")
     terms = "".join(f'<option value="{key}"{" selected" if key == month else ""}>{qbo_month_date(key):%B %Y}</option>'
@@ -7076,19 +7082,18 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
                     for item in range(management_year(), MANAGEMENT_FIRST_YEAR - 1, -1))
     form = (f'<input type="hidden" name="form_token" value="{escape(token)}">'
             f'<input type="hidden" name="month" value="{month}">')
-    body = f"""<section class="panel"><h1>Management Accounts</h1>
+    body = f"""<header class="panel flash-header"><h1>Management Accounts</h1>
+        <form class="flash-controls" method="get" action="{url}">
+            <label>Financial year <select name="year">{years}</select></label>
+            <label>Month <select name="month" {"disabled" if not months else ""}>
+                {terms if months else '<option>No synced months</option>'}</select></label>
+            <button type="submit">View</button>
+        </form></header>
         <nav class="flash-tabs" aria-label="Management Accounts">
             <a href="{MANAGEMENT_ACCOUNTS}?year={year}">Profit &amp; Loss</a>
             <a href="{MANAGEMENT_ACCOUNTS}?year={year}&amp;tab=months">Month status</a>
             <a href="{url}?year={year}" aria-current="page">Flash</a>
-        </nav>
-        <div class="flash-controls">
-          <form method="get" action="{url}"><label>Financial year <select name="year">{years}</select></label>
-            <button type="submit">View year</button></form>
-          <form method="get" action="{url}"><input type="hidden" name="year" value="{year}">
-            <label>Month <select name="month" {"disabled" if not months else ""}>{terms}</select></label>
-            <button type="submit" {"disabled" if not months else ""}>View month</button></form>
-        </div></section>"""
+        </nav>"""
     if not month:
         body += "<p>Sync a month in Profit &amp; Loss or Month status to start a Flash.</p>"
     elif (snapshot := quickbooks.flash_snapshot(month)) is None:
@@ -7129,9 +7134,9 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
                             f'<td>{cell(Decimal(amount))}</td><td>{edit}</td></tr>')
         issue = "" if issued else (f'<form method="post" action="{url}">{form}'
                                   '<button name="action" value="issue">Issue Flash</button></form>')
-        body += f"""<section class="panel"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
-        <p>{'Issued · locked' if issued else 'Draft'} · {escape(snapshot["currency"])}
-          · A dash indicates an unavailable or inapplicable comparison.</p>
+        body += f"""<section class="panel"><div class="flash-period"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
+        <span>{'Issued · locked' if issued else 'Draft'} · {escape(snapshot["currency"])}
+          · A dash indicates an unavailable or inapplicable comparison.</span></div>
         <details {"open" if not issued else ""}><summary>Account estimates</summary>
           {'<p>Enter a replacement amount and save. Clear the field to use the snapshot figure.</p>' if not issued else ''}
           <div class="flash-scroll"><table><thead><tr><th>Account</th><th>QuickBooks section</th>
@@ -7142,16 +7147,28 @@ def management_flash_page(request: Request, year: int = 0, month: str = ""):
           </tr></thead><tbody>{''.join(report_rows)}</tbody></table></div>{issue}</section>"""
     body += """<style>
         main.flash-main {max-width:1680px}
+        .flash-header {display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap;padding:12px 16px}
+        .flash-header h1,.flash-period h2 {margin:0}
         .flash-tabs,.flash-controls,.flash-edit {display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+        .flash-tabs {margin:8px 0}
         .flash-tabs a {padding:6px 10px;text-decoration:none}
         .flash-tabs [aria-current=page] {border-bottom:2px solid var(--blue);font-weight:700}
-        .flash-controls form {display:flex;align-items:end;gap:8px}
-        .flash-controls select,.flash-main button,.flash-edit input {width:auto;min-height:0}
-        .flash-edit {flex-wrap:nowrap}
-        .flash-edit input {min-width:0;width:11rem}
-        .flash-main button {padding:5px 10px}
-        .flash-scroll {overflow:auto;margin:12px 0}
-        .flash-scroll th,.flash-scroll td {padding:5px 8px;white-space:nowrap}
+        .flash-controls label {display:grid;gap:3px;font-size:13px;font-weight:600}
+        .flash-main .flash-controls select,.flash-main .flash-controls button {
+          box-sizing:border-box;width:auto;height:34px;min-height:34px;margin:0;padding:0 10px;font-size:13px
+        }
+        .flash-main .flash-controls select {width:142px}
+        .flash-period {display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;margin-bottom:8px}
+        .flash-period span {color:var(--muted);font-size:13px}
+        .flash-edit {flex-wrap:nowrap;align-items:center;gap:5px;margin:0}
+        .flash-main .flash-edit input,.flash-main .flash-edit button {
+          box-sizing:border-box;height:27px;min-height:27px;margin:0;padding:2px 7px;font-size:12px;line-height:1.2
+        }
+        .flash-main .flash-edit input {min-width:0;width:10rem}
+        .flash-main .flash-edit input[type=number] {width:7rem}
+        .flash-main .flash-edit button {width:auto}
+        .flash-scroll {overflow:auto;margin:8px 0}
+        .flash-scroll th,.flash-scroll td {padding:3px 8px;white-space:nowrap;vertical-align:middle}
         .flash-scroll td {text-align:right;font-variant-numeric:tabular-nums}
     </style>"""
     return render_page(title="Management Accounts · Flash", body=body, show_title=False, main_class="flash-main")
