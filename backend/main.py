@@ -6773,6 +6773,7 @@ def quickbooks_report_result(report, heading):
 
 QBO_MONTHLY = "/admin/integrations/quickbooks/monthly"
 MANAGEMENT_ACCOUNTS = "/admin/management-accounts"
+MANAGEMENT_FIRST_YEAR = 2021
 
 
 def management_year():
@@ -6791,7 +6792,7 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         return PlainTextResponse("Choose a valid financial year.", 400)
     csrf = request.session.setdefault("qbo_form_token", secrets.token_urlsafe(32))
     options = "".join(f'<option value="{i}"{" selected" if year == i else ""}>{i}–{i + 1}</option>'
-                      for i in range(current, 1899, -1))
+                      for i in range(current, MANAGEMENT_FIRST_YEAR - 1, -1))
     cached = quickbooks.cached_year(year)
     mappings = quickbooks.account_mappings()
     months = [date(year + (month < 4), month, 1) for month in (*range(4, 13), 1, 2, 3)]
@@ -6905,7 +6906,7 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
                             for key, period in available.items())
     historical_sync_options = "".join(
         f'<option value="fy:{previous}">{previous}–{previous + 1} · open months</option>'
-        for previous in range(current - 1, max(1899, current - 11), -1) if previous != year
+        for previous in range(current - 1, MANAGEMENT_FIRST_YEAR - 1, -1)
     )
     expand = '<button class="ma-toggle ma-expand" type="button">Expand all</button>' if account_index else ""
     month_filter = ('<input type="hidden" name="tab" value="months">'
