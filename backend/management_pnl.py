@@ -187,6 +187,63 @@ def final_comparisons(snapshot, rows):
     ]
 
 
+def final_variance_summary(snapshot):
+    flash = snapshot.get("flash")
+    if not flash:
+        return "No comparable issued Flash is available for this month."
+    groups = {code: heading for heading, codes in {
+        **GROUPS, "DIRECT EXPENSE": f"{FREIGHT} {DIRECT_EXPENSE}",
+    }.items() for code in codes.split()}
+
+    def amounts(period):
+        detail = {}
+        totals, _ = summarize(period["report"], detail, period["mappings"], period["estimates"])
+        values = {}
+        for account, (code, label, amount) in detail.items():
+            heading = groups.get(code, "DIRECT EXPENSE" if code == "FREIGHT" else code)
+            key = ("code", code) if code in groups else ("id", account)
+            label, _, old = values.get(key, (label, heading, Decimal(0)))
+            values[key] = (label, heading, old + (amount if heading == "INCOME" else -amount))
+        return totals, values
+
+    actual, current = amounts(snapshot)
+    prior, original = amounts(flash)
+    empty = ("", "", Decimal(0))
+    drivers = []
+    for key in current.keys() | original.keys():
+        label, heading, _ = current.get(key) or original[key]
+        change = current.get(key, empty)[2] - original.get(key, empty)[2]
+        if change:
+            drivers.append((label, heading, change))
+    drivers.sort(key=lambda row: (-abs(row[2]), row[0], row[1], row[2]))
+    currency = snapshot["currency"]
+    symbol = {"USD": "$", "GBP": "£", "EUR": "€"}.get(currency, currency + " " if currency else "")
+
+    def money(value):
+        return f"{symbol}{abs(value):,.2f}"
+
+    net = actual["PROFIT AFTER TAX"] - prior["PROFIT AFTER TAX"]
+    summary = ("Net profit matched the issued Flash." if not net else
+               f"Net profit was {money(net)} {'above' if net > 0 else 'below'} the issued Flash.")
+    if drivers:
+        summary += " " + " ".join(
+            f"{label} {'increased' if change > 0 else 'reduced'} profit by {money(change)}."
+            for label, _, change in drivers[:2]
+        )
+    notes = snapshot.get("comments", {})
+    relevant = [heading for _, heading, _ in drivers[:2]]
+    if any(account_code(label) in FREIGHT.split() for label, _, _ in drivers[:2]):
+        relevant.append("FREIGHT")
+    relevant.extend(heading for heading in FLASH_HEADINGS if actual[heading] != prior[heading])
+    comment = next((" ".join(notes[heading].split()) for heading in relevant if notes.get(heading, "").strip()), "")
+    if comment:
+        excerpt = comment if len(comment) <= 180 else comment[:177].rsplit(" ", 1)[0] + "..."
+        summary += f" Recorded explanation for a variance: {excerpt}"
+    elif drivers:
+        summary += " No explanation was recorded for the variances."
+    return summary
+
+
 def final_pnl_rows(snapshot):
     """Full Final statement, with each account shown under its owning subtotal."""
     year, month = map(int, snapshot["month"].split("-"))

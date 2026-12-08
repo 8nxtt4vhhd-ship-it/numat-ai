@@ -6,6 +6,7 @@ from io import BytesIO
 
 from reportlab.lib.colors import HexColor, white
 from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
 
 import management_pnl
@@ -80,18 +81,24 @@ def flash_pdf(snapshot):
     rows = management_pnl.flash_rows(snapshot)
     statement_pages = []
     statement_complete = True
+    variance_lines = []
     if kind == "Final":
+        variance_lines = simpleSplit(management_pnl.final_variance_summary(snapshot),
+                                     "Helvetica", 9, CONTENT - 24)
         statement, statement_complete = management_pnl.final_pnl_rows(snapshot)
         page_rows = []
+        page_limit = 27 - (34 + len(variance_lines) * 11 + 14) // 15
         for heading, actual, annual, is_percent, details in statement:
-            if len(page_rows) >= 27 - bool(details):
+            if len(page_rows) >= page_limit - bool(details):
                 statement_pages.append(page_rows)
                 page_rows = []
+                page_limit = 27
             page_rows.append((heading, actual, annual, is_percent, True))
             for label, month_amount, year_amount in details:
-                if len(page_rows) == 27:
+                if len(page_rows) == page_limit:
                     statement_pages.append(page_rows)
                     page_rows = [(f"{heading} (continued)", None, None, False, True)]
+                    page_limit = 27
                 page_rows.append((label, month_amount, year_amount, False, False))
         if page_rows:
             statement_pages.append(page_rows)
@@ -215,21 +222,28 @@ def flash_pdf(snapshot):
     pdf.showPage()
     for page_number, page_rows in enumerate(statement_pages, 3):
         page_header(page_number)
-        text(MARGIN, 83, "Full Profit & Loss", 13, True)
+        offset = 0
+        if page_number == 3:
+            offset = 34 + len(variance_lines) * 11
+            rect(MARGIN, 81, CONTENT, offset - 5, PALE, LINE, 7)
+            text(MARGIN + 12, 90, "Changes since Flash", 12, True)
+            for index, line in enumerate(variance_lines):
+                text(MARGIN + 12, 107 + index * 11, line, 9, max_width=CONTENT - 24)
+        text(MARGIN, 83 + offset, "Full Profit & Loss", 13, True)
         explanation = "Month and financial year to date"
         if not statement_complete:
             explanation = "YTD unavailable because one or more preceding months have not been synced."
         if management_pnl.summarize(snapshot["report"], mappings=snapshot["mappings"])[1]:
             explanation += " Unmapped accounts are excluded."
-        text(MARGIN, 101, explanation, 9, False, MUTED, max_width=CONTENT)
-        rect(MARGIN, 119, CONTENT, 20, PALE)
+        text(MARGIN, 101 + offset, explanation, 9, False, MUTED, max_width=CONTENT)
+        rect(MARGIN, 119 + offset, CONTENT, 20, PALE)
         month_x = MARGIN + CONTENT - 137
         ytd_x = WIDTH - MARGIN - 10
-        text(MARGIN + 8, 125, "Reporting line / Account", 8, True)
-        text(month_x, 125, "Month", 8, True, right=True)
-        text(ytd_x, 125, "YTD", 8, True, right=True)
+        text(MARGIN + 8, 125 + offset, "Reporting line / Account", 8, True)
+        text(month_x, 125 + offset, "Month", 8, True, right=True)
+        text(ytd_x, 125 + offset, "YTD", 8, True, right=True)
         for i, (heading, actual, annual, is_percent, section) in enumerate(page_rows):
-            top = 139 + i * 15
+            top = 139 + offset + i * 15
             highlight = heading in {"GP", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"}
             ink = white if highlight else DARK
             rect(MARGIN, top, CONTENT, 15, BLUE if highlight else PALE if section or i % 2 else white)

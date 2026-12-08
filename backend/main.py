@@ -7170,6 +7170,8 @@ def management_period_page(request, year, month, kind, estimate=""):
                          + "</div></div>")
         cost_of_sales, (freight, freight_averages), overheads, bridge = management_pnl.flash_insights(snapshot)
         commentary = management_pnl.flash_commentary(snapshot, results, ytd, prior_ytd)
+        if final:
+            commentary += (("Changes since Flash", management_pnl.final_variance_summary(snapshot)),)
         commentary_panel = ('<section class="flash-commentary"><h3>Performance summary</h3>'
                             + "".join(f'<p><strong>{heading}</strong> {escape(paragraph)}</p>'
                                       for heading, paragraph in commentary) + "</section>")
