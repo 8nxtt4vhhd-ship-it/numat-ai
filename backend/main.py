@@ -7359,7 +7359,7 @@ def management_period_page(request, year, month, kind, estimate=""):
         .flash-insights h3,.flash-detail-title {margin:0 0 4px;font-size:1rem}
         .flash-commentary {padding:12px 14px;border:1px solid var(--border);border-left:3px solid var(--blue);border-radius:8px}
         .flash-commentary h3 {margin:0 0 7px;font-size:1rem}
-        .flash-commentary p {margin:5px 0;max-width:110ch}
+        .flash-commentary p {margin:5px 0;max-width:110ch;white-space:pre-line}
         .flash-commentary p strong {display:block}
         .flash-insights p {margin:0 0 9px;color:var(--muted);font-size:13px}
         .flash-insight-list {list-style:none;margin:0;padding:0}
