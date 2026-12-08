@@ -1,6 +1,6 @@
 """Numat's management P&L presentation, based on the workbook Summary."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import re
 from statistics import median
 
@@ -30,6 +30,10 @@ KNOWN_CODES = {
     code for codes in (*GROUPS.values(), FREIGHT, DIRECT_EXPENSE) for code in codes.split()
 }
 MAPPING_HEADINGS = (*GROUPS, "FREIGHT", "DIRECT EXPENSE")
+TAX_POSTING_RATES = {
+    "9900": ("Federal tax (21%)", Decimal("0.21")),
+    "9910": ("Alabama tax (6.5%)", Decimal("0.065")),
+}
 ESTIMATE_CODE_PREFIX = "code:"
 ACCOUNT_LABELS = {"7000": "7000 Building Maintenance & Repairs"}
 
@@ -37,6 +41,18 @@ ACCOUNT_LABELS = {"7000": "7000 Building Maintenance & Repairs"}
 def account_code(label):
     match = re.match(r"^\s*(\d+(?:\.\d+)?)(?=\s|$|[-:])", label)
     return match[1] if match else ""
+
+
+def suggested_tax_postings(report, net_profit):
+    posted = {}
+    for _, label, value in report_lines(report, include_blank=False).values():
+        code = account_code(label)
+        if code in TAX_POSTING_RATES:
+            posted[code] = posted.get(code, Decimal(0)) + Decimal(value)
+    # Both taxes use the same profit base, before either of these two GLs.
+    basis = net_profit + sum(posted.values(), Decimal(0))
+    return {code: (basis * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            for code, (_, rate) in TAX_POSTING_RATES.items() if code not in posted}
 
 
 def estimate_code(account, lines):

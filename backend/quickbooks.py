@@ -240,7 +240,7 @@ def set_month_closed(month, close):
             db.execute("DELETE FROM closed_month WHERE client_id = ? AND realm = ? AND month = ?", key)
 
 
-def report_lines(report):
+def report_lines(report, *, include_blank=True):
     """Account detail only. Headers and subtotals must not be counted as accounts."""
     lines = {}
 
@@ -258,6 +258,8 @@ def report_lines(report):
                     raise ValueError("QuickBooks returned an account line without an ID.")
                 if account in lines:
                     raise ValueError("QuickBooks returned duplicate account lines.")
+                if not include_blank and amount.get("value") in (None, ""):
+                    continue
                 value = Decimal(amount.get("value") or "0")
                 if not value.is_finite():
                     raise ValueError("QuickBooks returned an invalid amount.")

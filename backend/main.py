@@ -6892,6 +6892,19 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
                         + "".join(f"<td>{display(value)}</td>" for value in amounts)
                         + f"<td>{display(account_total if len(currencies) <= 1 else None)}</td></tr>")
     month_headers = "".join(f'<th scope="col">{month:%b %Y}</th>' for month in months)
+    suggested_rows = []
+    if not manage_months:
+        suggestions = {
+            key: management_pnl.suggested_tax_postings(cached[key][0], data["PROFIT AFTER TAX"])
+            for key, data in summaries.items()
+        }
+        for code, (label, _) in management_pnl.TAX_POSTING_RATES.items():
+            values = [suggestions.get(key, {}).get(code) for key in keys]
+            pending = [value for value in values if value is not None]
+            total_cell = f"{sum(pending):,.2f}" if pending and len(currencies) <= 1 else "—"
+            cells = "".join(f'<td>{f"{value:,.2f}" if value is not None else "—"}</td>' for value in values)
+            suggested_rows.append(f'<tr class="ma-tax-suggestion"><th scope="row">{code} {escape(label)}</th>'
+                                  f'{cells}<td>{total_cell}</td></tr>')
     warning = ('<details open><summary>Unmapped QuickBooks accounts · totals exclude these amounts</summary>'
                f'<ul>{"".join(flags)}</ul></details>') if flags else ""
     if len(currencies) > 1:
@@ -6945,7 +6958,9 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         <thead><tr><th scope="col">Reporting line</th>{month_headers}
         <th scope="col">{"YTD" if year == current or len(months) < 12 else "Year total"}</th></tr></thead>
       <tbody>{''.join(rows)}</tbody><tfoot><tr><th scope="row">Month status</th>{''.join(statuses)}
-      <td>{len(summaries)} / {len(months)} synced</td></tr></tfoot></table></div></section>"""
+      <td>{len(summaries)} / {len(months)} synced</td></tr>
+      <tr class="ma-tax-heading"><th colspan="{len(months) + 2}">Suggested tax postings</th></tr>
+      {''.join(suggested_rows)}</tfoot></table></div></section>"""
     month_panel = f"""<section class="ma-card ma-months"><div class="ma-bar"><div><h2>Month status</h2>
         <p>Closed months keep their saved figures. Reopen a month to include it in the next sync.</p>
         </div>{period_sync}</div>{sync_message}
@@ -6982,6 +6997,8 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
         .ma-page th:first-child {{ text-align:left; white-space:normal; overflow-wrap:anywhere; }}
         .ma-page tbody td:not(:last-child) {{ font-size:0.875rem; }}
         .ma-page tbody td:last-child {{ font-weight:700; }}
+        .ma-page .ma-tax-heading th {{ background:var(--surface-inset);color:var(--muted); }}
+        .ma-page .ma-tax-suggestion td:last-child {{ font-weight:700; }}
         .ma-report-heading {{ display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 14px; }}
         .ma-report-heading h2 {{ margin:0; }}
         .ma-units {{ color:var(--muted); font-size:13px; }}
