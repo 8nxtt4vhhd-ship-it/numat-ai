@@ -1,5 +1,6 @@
 """Growth Index calculations shared by Sales Focus and the Final PDF."""
 
+from datetime import date
 from decimal import Decimal
 
 from management_pnl import summarize
@@ -51,3 +52,53 @@ def growth_index(snapshot):
                   for values in zip(*window)]
         chart.append((month_key(index), *values))
     return chart
+
+
+def growth_analysis(points, *, partial=False):
+    if not points or points[-1][3] is None:
+        return ""
+    latest = points[-1]
+    recent = []
+    for row in reversed(points):
+        if row[3] is None:
+            break
+        recent.append(row)
+    if len(recent) < 2:
+        return ""
+
+    def month_label(row):
+        return date.fromisoformat(row[0] + "-01").strftime("%b %Y")
+
+    tolerance = Decimal("0.005")
+    baseline = recent[1]
+    change = latest[3] - baseline[3]
+    if abs(change) >= tolerance:
+        direction = 1 if change > 0 else -1
+        for earlier in recent[2:]:
+            if (baseline[3] - earlier[3]) * direction < -tolerance:
+                break
+            if (baseline[3] - earlier[3]) * direction > 0:
+                baseline = earlier
+        movement = "improved" if direction == 1 else "weakened"
+        summary = (f"The Growth Index {movement} from {baseline[3]:.1%} in {month_label(baseline)} "
+                   f"to {latest[3]:.1%} in {month_label(latest)}.")
+        changes = [(latest[1] - baseline[1], "sales", 1), (latest[2] - baseline[2], "margin", 2)]
+        changes.sort(key=lambda item: -(item[0] * direction))
+        primary, secondary = changes
+        if abs(primary[0] - secondary[0]) < tolerance:
+            summary += " Sales and margin contributed about equally."
+        else:
+            summary += (f" The bigger change came from {primary[1]}, which moved from "
+                        f"{baseline[primary[2]]:.1%} to {latest[primary[2]]:.1%}.")
+    else:
+        summary = (f"The Growth Index was broadly steady at {latest[3]:.1%} in {month_label(latest)}, "
+                   f"compared with {baseline[3]:.1%} in {month_label(baseline)}.")
+    if latest[1] < 0 and latest[2] < 0:
+        summary += " Both growth measures remain negative."
+    elif latest[1] > 0 and latest[2] > 0:
+        summary += " Both growth measures are positive."
+    else:
+        summary += f" Sales growth is {latest[1]:.1%} and margin growth is {latest[2]:.1%}."
+    if partial:
+        summary += f" {month_label(latest)} is provisional until the month closes."
+    return summary

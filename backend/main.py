@@ -7412,7 +7412,7 @@ def management_period_page(request, year, month, kind, estimate=""):
 def management_growth_page(request: Request, year: int = 0, month: str = ""):
     if not can_manage_user_accounts(get_current_session_user()):
         return Response(status_code=403)
-    from management_growth import SERIES, growth_index
+    from management_growth import SERIES, growth_analysis, growth_index
 
     year = year or management_year()
     if not MANAGEMENT_FIRST_YEAR <= year <= management_year():
@@ -7421,6 +7421,7 @@ def management_growth_page(request: Request, year: int = 0, month: str = ""):
     month = month if month in months else (months[0] if months else "")
     snapshot = quickbooks.final_snapshot(month, live=True) if month else None
     points = growth_index(snapshot) if snapshot else []
+    analysis = growth_analysis(points, partial=month == date.today().isoformat()[:7])
     years = "".join(f'<option value="{item}"{" selected" if item == year else ""}>{item}–{item + 1}</option>'
                     for item in range(management_year(), MANAGEMENT_FIRST_YEAR - 1, -1))
     month_options = "".join(f'<option value="{key}"{" selected" if key == month else ""}>{qbo_month_date(key):%B %Y}</option>'
@@ -7450,6 +7451,7 @@ def management_growth_page(request: Request, year: int = 0, month: str = ""):
       <section class="panel"><h2>Growth Index</h2>
         <p>Rolling 12-month averages of year-on-year YTD sales and profit-before-tax margin growth. The index weights both equally.</p>
         {plot}
+        {f'<section class="growth-analysis"><h3>Trend analysis</h3><p>{escape(analysis)}</p></section>' if analysis else ''}
         {f'<details><summary>Monthly chart values</summary><table><thead><tr><th>Month</th><th>Sales growth</th><th>Margin growth</th><th>Growth Index</th></tr></thead><tbody>{rows}</tbody></table></details>' if rows else ''}
       </section>"""
     body += """<style>
@@ -7464,6 +7466,9 @@ def management_growth_page(request: Request, year: int = 0, month: str = ""):
       .growth-legend {display:flex;flex-wrap:wrap;gap:14px;font-size:13px}
       .growth-legend i {display:inline-block;width:19px;height:3px;vertical-align:middle;margin-right:6px}
       .growth-chart {display:block;width:100%;height:330px;margin:5px 0 12px}
+      .growth-analysis {border-left:3px solid var(--blue);background:var(--surface-inset);padding:10px 14px;margin:10px 0 14px}
+      .growth-analysis h3 {margin:0 0 4px;font-size:1rem}
+      .growth-analysis p {margin:0;max-width:115ch}
     </style><script>
       (() => {
         const el = document.querySelector('.growth-chart');

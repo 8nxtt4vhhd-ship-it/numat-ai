@@ -6,10 +6,11 @@ from io import BytesIO
 
 from reportlab.lib.colors import HexColor, white
 from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
 
 import management_pnl
-from management_growth import SERIES, growth_index
+from management_growth import SERIES, growth_analysis, growth_index
 
 
 BLUE = HexColor("#2459e8")
@@ -246,13 +247,14 @@ def flash_pdf(snapshot):
         text(MARGIN, 126, "The index weights both measures equally.", 10, False, MUTED)
         chart_history = snapshot.get("growth_history")
         points = growth_index({**snapshot, "history": chart_history}) if chart_history is not None else growth_index(snapshot)
+        analysis = growth_analysis(points, partial=period == date.today().replace(day=1))
         values = [value for _, *series in points for value in series if value is not None]
         if values:
             low = min(Decimal(0), min(values))
             high = max(Decimal(0), max(values))
             span = high - low or Decimal(1)
             x_start, x_end = MARGIN + 62, WIDTH - MARGIN - 26
-            y_top, y_bottom = 187, 490
+            y_top, y_bottom = 187, 418 if analysis else 490
 
             def x(index):
                 return x_start + (x_end - x_start) * index / (len(points) - 1)
@@ -272,7 +274,7 @@ def flash_pdf(snapshot):
                 text(x_start - 8, position - 4, f"{value:.{precision}%}", 8, False, MUTED, True)
             for index, (key, *_) in enumerate(points):
                 if index % 2 == 0 or index == len(points) - 1:
-                    text(x(index) + 13, 501, date.fromisoformat(key + "-01").strftime("%b %y"),
+                    text(x(index) + 13, y_bottom + 11, date.fromisoformat(key + "-01").strftime("%b %y"),
                          8, False, MUTED, True)
             for column, (_, color) in enumerate(SERIES, 1):
                 ink = HexColor(color)
@@ -291,8 +293,14 @@ def flash_pdf(snapshot):
                     previous = point
         else:
             text(MARGIN, 160, "The saved report does not contain enough QuickBooks history to show this chart.", 10, False, MUTED)
+        if analysis:
+            lines = simpleSplit(analysis, "Helvetica", 9, CONTENT - 24)
+            rect(MARGIN, 453, CONTENT, 26 + 11 * len(lines), PALE, LINE, 7)
+            text(MARGIN + 12, 461, "Trend analysis", 11, True)
+            for index, line in enumerate(lines):
+                text(MARGIN + 12, 476 + index * 11, line, 9)
         if chart_history is not None:
-            text(MARGIN, 525, "This chart can use saved QuickBooks history for months missing from the issued report.",
+            text(MARGIN, 536 if analysis else 525, "This chart can use saved QuickBooks history for months missing from the issued report.",
                  9, False, MUTED)
         pdf.showPage()
     pdf.save()
