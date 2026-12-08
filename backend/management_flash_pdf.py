@@ -244,7 +244,8 @@ def flash_pdf(snapshot):
         text(MARGIN, 88, "Growth Index", 16, True)
         text(MARGIN, 111, "Rolling 12-month averages of year-on-year YTD sales and profit-before-tax margin growth.", 10, False, MUTED)
         text(MARGIN, 126, "The index weights both measures equally.", 10, False, MUTED)
-        points = growth_index(snapshot)
+        chart_history = snapshot.get("growth_history")
+        points = growth_index({**snapshot, "history": chart_history}) if chart_history is not None else growth_index(snapshot)
         values = [value for _, *series in points for value in series if value is not None]
         if values:
             low = min(Decimal(0), min(values))
@@ -267,7 +268,8 @@ def flash_pdf(snapshot):
                 value = high - span * tick / 4
                 position = y(value)
                 rule(x_start, x_end, position)
-                text(x_start - 8, position - 4, f"{value:.0%}", 8, False, MUTED, True)
+                precision = 2 if span < Decimal("0.004") else 1 if span < Decimal("0.04") else 0
+                text(x_start - 8, position - 4, f"{value:.{precision}%}", 8, False, MUTED, True)
             for index, (key, *_) in enumerate(points):
                 if index % 2 == 0 or index == len(points) - 1:
                     text(x(index) + 13, 501, date.fromisoformat(key + "-01").strftime("%b %y"),
@@ -289,6 +291,9 @@ def flash_pdf(snapshot):
                     previous = point
         else:
             text(MARGIN, 160, "The saved report does not contain enough QuickBooks history to show this chart.", 10, False, MUTED)
+        if chart_history is not None:
+            text(MARGIN, 525, "This chart can use saved QuickBooks history for months missing from the issued report.",
+                 9, False, MUTED)
         pdf.showPage()
     pdf.save()
     return stream.getvalue()
