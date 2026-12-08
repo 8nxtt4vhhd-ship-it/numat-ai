@@ -7190,7 +7190,7 @@ def management_period_page(request, year, month, kind, estimate=""):
                          + "</div></div>")
         cost_of_sales, (freight, freight_averages), overheads, bridge = management_pnl.flash_insights(
             snapshot, rolling_history=snapshot.get("insight_history"),
-            exclude_year_end_payroll_reclass=final and quickbooks.production(),
+            exclude_year_end_payroll_reclass=quickbooks.production(),
         )
         commentary = management_pnl.flash_commentary(snapshot, results, ytd, prior_ytd)
         if final:
