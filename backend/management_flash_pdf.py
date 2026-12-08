@@ -9,6 +9,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.pdfgen import canvas
 
 import management_pnl
+from management_growth import SERIES, growth_index
 
 
 BLUE = HexColor("#2459e8")
@@ -95,7 +96,7 @@ def flash_pdf(snapshot):
                 page_rows.append((label, month_amount, year_amount, False, False))
         if page_rows:
             statement_pages.append(page_rows)
-    page_count = 2 + len(statement_pages)
+    page_count = 2 + len(statement_pages) + (kind == "Final")
     metrics = {row[0]: row for row in rows}
     ytd, previous_ytd = management_pnl.flash_ytd(snapshot, {row[0]: row[2] for row in rows})
     cards = (("INCOME", "Sales"), ("GP", "Gross profit"), ("PROFIT AFTER TAX", "Net profit"))
@@ -237,6 +238,57 @@ def flash_pdf(snapshot):
             for x, value in ((month_x, actual), (ytd_x, annual)):
                 shown = percent(value) if is_percent else number(value, 2)
                 text(x, top + 3, shown, 8, section, ink, right=True)
+        pdf.showPage()
+    if kind == "Final":
+        page_header(page_count)
+        text(MARGIN, 88, "Growth Index", 16, True)
+        text(MARGIN, 111, "Rolling 12-month averages of year-on-year YTD sales and profit-before-tax margin growth.", 10, False, MUTED)
+        text(MARGIN, 126, "The index weights both measures equally.", 10, False, MUTED)
+        points = growth_index(snapshot)
+        values = [value for _, *series in points for value in series if value is not None]
+        if values:
+            low = min(Decimal(0), min(values))
+            high = max(Decimal(0), max(values))
+            span = high - low or Decimal(1)
+            x_start, x_end = MARGIN + 62, WIDTH - MARGIN - 26
+            y_top, y_bottom = 187, 490
+
+            def x(index):
+                return x_start + (x_end - x_start) * index / (len(points) - 1)
+
+            def y(value):
+                return y_top + float((high - value) / span) * (y_bottom - y_top)
+
+            for i, (label, color) in enumerate(SERIES):
+                legend_x = MARGIN + i * 130
+                rect(legend_x, 153, 17, 3, HexColor(color))
+                text(legend_x + 23, 149, label, 9, i == 2)
+            for tick in range(5):
+                value = high - span * tick / 4
+                position = y(value)
+                rule(x_start, x_end, position)
+                text(x_start - 8, position - 4, f"{value:.0%}", 8, False, MUTED, True)
+            for index, (key, *_) in enumerate(points):
+                if index % 2 == 0 or index == len(points) - 1:
+                    text(x(index) + 13, 501, date.fromisoformat(key + "-01").strftime("%b %y"),
+                         8, False, MUTED, True)
+            for column, (_, color) in enumerate(SERIES, 1):
+                ink = HexColor(color)
+                pdf.setStrokeColor(ink)
+                pdf.setFillColor(ink)
+                pdf.setLineWidth(2 if column == 3 else 1.3)
+                previous = None
+                for index, row in enumerate(points):
+                    if row[column] is None:
+                        previous = None
+                        continue
+                    point = (x(index), HEIGHT - y(row[column]))
+                    if previous:
+                        pdf.line(*previous, *point)
+                    pdf.circle(*point, 2, stroke=0, fill=1)
+                    previous = point
+        else:
+            text(MARGIN, 160, "The saved report does not contain enough QuickBooks history to show this chart.", 10, False, MUTED)
         pdf.showPage()
     pdf.save()
     return stream.getvalue()

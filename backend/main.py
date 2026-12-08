@@ -6921,6 +6921,7 @@ def management_accounts_page(request: Request, year: int = 0, synced: int | None
     )
     tab_links += f'<a href="{MANAGEMENT_ACCOUNTS}/flash?year={year}">Flash</a>'
     tab_links += f'<a href="{MANAGEMENT_ACCOUNTS}/final?year={year}">Final</a>'
+    tab_links += f'<a href="{MANAGEMENT_ACCOUNTS}/growth?year={year}">Growth Index</a>'
     sync_button_state = "" if connected else "disabled"
     sync_message = f'<p role="status">{escape(message)}</p>' if message else ""
     sync_tab = '<input type="hidden" name="return_tab" value="months">' if manage_months else ""
@@ -7109,6 +7110,7 @@ def management_period_page(request, year, month, kind, estimate=""):
             <a href="{MANAGEMENT_ACCOUNTS}?year={year}&amp;tab=months">Month status</a>
             <a href="{MANAGEMENT_ACCOUNTS}/flash?year={year}" {'aria-current="page"' if not final else ''}>Flash</a>
             <a href="{MANAGEMENT_ACCOUNTS}/final?year={year}" {'aria-current="page"' if final else ''}>Final</a>
+            <a href="{MANAGEMENT_ACCOUNTS}/growth?year={year}">Growth Index</a>
         </nav>"""
     if not month:
         body += f"<p>Sync a month in Profit &amp; Loss or Month status to start a {kind} report.</p>"
@@ -7404,6 +7406,109 @@ def management_period_page(request, year, month, kind, estimate=""):
         .flash-scroll tr[id^="flash-estimate-"]:target > * {background:var(--surface-inset)}
     </style>"""
     return render_page(title=f"Management Accounts · {kind}", body=body, show_title=False, main_class="flash-main")
+
+
+@app.get(MANAGEMENT_ACCOUNTS + "/growth", response_class=HTMLResponse)
+def management_growth_page(request: Request, year: int = 0, month: str = ""):
+    if not can_manage_user_accounts(get_current_session_user()):
+        return Response(status_code=403)
+    from management_growth import SERIES, growth_index
+
+    year = year or management_year()
+    if not MANAGEMENT_FIRST_YEAR <= year <= management_year():
+        return PlainTextResponse("Choose a valid financial year.", 400)
+    months = [key for key in quickbooks.months() if f"{year:04d}-04" <= key <= f"{year + 1:04d}-03"]
+    month = month if month in months else (months[0] if months else "")
+    snapshot = quickbooks.final_snapshot(month, live=True) if month else None
+    points = growth_index(snapshot) if snapshot else []
+    years = "".join(f'<option value="{item}"{" selected" if item == year else ""}>{item}–{item + 1}</option>'
+                    for item in range(management_year(), MANAGEMENT_FIRST_YEAR - 1, -1))
+    month_options = "".join(f'<option value="{key}"{" selected" if key == month else ""}>{qbo_month_date(key):%B %Y}</option>'
+                            for key in months)
+    legend = "".join(f'<span><i style="background:{color}"></i>{label}</span>' for label, color in SERIES)
+    rows = "".join(f'<tr><th scope="row">{qbo_month_date(key):%b %Y}</th>'
+                   + "".join(f'<td>{value:.1%}</td>' if value is not None else '<td>—</td>' for value in values)
+                   + '</tr>' for key, *values in points)
+    plot_data = escape(json.dumps([
+        [qbo_month_date(key).strftime("%b %y"), *(float(value) if value is not None else None for value in values)]
+        for key, *values in points
+    ]), quote=True)
+    plot = (f'<div class="growth-legend">{legend}</div><canvas class="growth-chart" role="img" '
+            f'aria-label="16-month Growth Index trend. Values are listed in the table below." data-points="{plot_data}"></canvas>'
+            if any(value is not None for _, *values in points for value in values)
+            else '<p>More QuickBooks history is needed before the rolling Growth Index can be shown.</p>')
+    url = MANAGEMENT_ACCOUNTS
+    body = f"""<header class="panel growth-header"><h1>Management Accounts</h1>
+        <form method="get" action="{url}/growth">
+        <label>Financial year <select name="year">{years}</select></label>
+        <label>Through month <select name="month" {"disabled" if not months else ""}>{month_options or '<option>No synced months</option>'}</select></label>
+        <button class="button">View</button></form></header>
+      <nav class="growth-tabs" aria-label="Management Accounts">
+        <a href="{url}?year={year}">Profit &amp; Loss</a><a href="{url}?year={year}&amp;tab=months">Month status</a>
+        <a href="{url}/flash?year={year}">Flash</a><a href="{url}/final?year={year}">Final</a>
+        <a href="{url}/growth?year={year}" aria-current="page">Growth Index</a></nav>
+      <section class="panel"><h2>Growth Index</h2>
+        <p>Rolling 12-month averages of year-on-year YTD sales and profit-before-tax margin growth. The index weights both equally.</p>
+        {plot}
+        {f'<details><summary>Monthly chart values</summary><table><thead><tr><th>Month</th><th>Sales growth</th><th>Margin growth</th><th>Growth Index</th></tr></thead><tbody>{rows}</tbody></table></details>' if rows else ''}
+      </section>"""
+    body += """<style>
+      main.growth-main {max-width:1680px}
+      .growth-header,.growth-header form {display:flex;align-items:end;justify-content:space-between;gap:12px;flex-wrap:wrap}
+      .growth-header h1 {margin:0;align-self:start}
+      .growth-header label {display:grid;gap:4px;font-size:13px;font-weight:600}
+      .growth-header select,.growth-header .button {width:auto;height:36px;margin:0}
+      .growth-tabs {margin:12px 0}
+      .growth-tabs a {display:inline-block;padding:7px 11px;text-decoration:none;color:var(--muted);font-weight:700}
+      .growth-tabs [aria-current=page] {color:var(--blue);border-bottom:2px solid}
+      .growth-legend {display:flex;flex-wrap:wrap;gap:14px;font-size:13px}
+      .growth-legend i {display:inline-block;width:19px;height:3px;vertical-align:middle;margin-right:6px}
+      .growth-chart {display:block;width:100%;height:330px;margin:5px 0 12px}
+    </style><script>
+      (() => {
+        const el = document.querySelector('.growth-chart');
+        if (!el) return;
+        const rows = JSON.parse(el.dataset.points);
+        const values = rows.flatMap(row => row.slice(1)).filter(value => value !== null);
+        const low = Math.min(0, ...values), high = Math.max(0, ...values);
+        const range = high - low || 1;
+        const colors = ['#168078', '#9b5a22', '#2459e8'];
+        const style = getComputedStyle(el);
+        const muted = style.getPropertyValue('--muted').trim() || '#53657b';
+        const border = style.getPropertyValue('--border').trim() || '#d9e2ee';
+        const draw = () => {
+          const width = el.clientWidth, height = el.clientHeight, ratio = window.devicePixelRatio || 1;
+          el.width = width * ratio; el.height = height * ratio;
+          const ctx = el.getContext('2d'); ctx.scale(ratio, ratio);
+          const x = i => 62 + i * (width - 83) / (rows.length - 1);
+          const y = value => 12 + (high - value) / range * (height - 45);
+          ctx.font = '12px sans-serif'; ctx.fillStyle = muted;
+          for (let i = 0; i <= 4; i++) {
+            const value = high - i * range / 4, top = y(value);
+            ctx.strokeStyle = border; ctx.beginPath(); ctx.moveTo(x(0), top); ctx.lineTo(x(rows.length - 1), top); ctx.stroke();
+            ctx.textAlign = 'right'; ctx.fillText(Math.round(100 * value) + '%', x(0) - 8, top + 4);
+          }
+          ctx.textAlign = 'center';
+          rows.forEach((row, i) => { if (i % (width < 660 ? 4 : 2) === 0 || i === rows.length - 1) ctx.fillText(row[0], x(i), height - 11); });
+          colors.forEach((color, series) => {
+            let connected = false;
+            ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = series === 2 ? 3 : 2;
+            rows.forEach((row, i) => {
+              const value = row[series + 1];
+              if (value === null) { connected = false; return; }
+              if (connected) ctx.lineTo(x(i), y(value)); else ctx.moveTo(x(i), y(value));
+              connected = true;
+            }); ctx.stroke();
+            ctx.fillStyle = color;
+            rows.forEach((row, i) => { if (row[series + 1] !== null) {
+              ctx.beginPath(); ctx.arc(x(i), y(row[series + 1]), 2.3, 0, 2 * Math.PI); ctx.fill();
+            } });
+          });
+        };
+        draw(); new ResizeObserver(draw).observe(el);
+      })();
+    </script>"""
+    return render_page(title="Management Accounts · Growth Index", body=body, show_title=False, main_class="growth-main")
 
 
 @app.get(MANAGEMENT_ACCOUNTS + "/flash/pdf")

@@ -290,8 +290,10 @@ def _month_record(db, month):
     """, (settings()[0], settings()[0], month)).fetchone()
 
 
-def _flash_history(db, client_id, realm, month, currency):
-    first = f"{int(month[:4]) - 3:04d}{month[4:]}"
+def _flash_history(db, client_id, realm, month, currency, months=36):
+    year, month_number = map(int, month.split("-"))
+    first_index = year * 12 + month_number - 1 - months
+    first = f"{first_index // 12:04d}-{first_index % 12 + 1:02d}"
     history = {}
     for key, raw in db.execute("""
         SELECT month, actual FROM monthly
@@ -322,7 +324,9 @@ def flash_snapshot(month):
         return snapshot
 
 
-def final_snapshot(month, action="", field="", value="", revision="", validate_report=None):
+def final_snapshot(month, action="", field="", value="", revision="", validate_report=None, *, live=False):
+    from management_growth import HISTORY_MONTHS
+
     if not connected():
         return None
     with closing(_store()) as db, db:
@@ -334,7 +338,7 @@ def final_snapshot(month, action="", field="", value="", revision="", validate_r
         row = db.execute("""
             SELECT comments, snapshot FROM final_snapshot WHERE client_id = ? AND realm = ? AND month = ?
         """, key).fetchone()
-        if row and row[1] is not None:
+        if row and row[1] is not None and not live:
             if action:
                 raise ValueError("The issued Final report is locked.")
             return json.loads(row[1])
@@ -358,7 +362,7 @@ def final_snapshot(month, action="", field="", value="", revision="", validate_r
             flash = {field: flash[field] for field in ("report", "estimates", "mappings")}
         comments = json.loads(row[0]) if row else {}
         snapshot = dict(month=month, report=report, mappings=mappings, estimates={}, issued=False,
-                        currency=currency, history=_flash_history(db, *key, currency),
+                        currency=currency, history=_flash_history(db, *key, currency, months=HISTORY_MONTHS),
                         flash=flash, comments=comments, kind="Final")
         snapshot["revision"] = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
         if action == "comment":
