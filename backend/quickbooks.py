@@ -327,7 +327,7 @@ def flash_snapshot(month):
 
 
 def final_snapshot(month, action="", field="", value="", revision="", validate_report=None, *,
-                   live=False, include_growth_history=False):
+                   live=False, include_growth_history=False, include_insight_history=False):
     from management_growth import HISTORY_MONTHS
 
     if not connected():
@@ -345,6 +345,9 @@ def final_snapshot(month, action="", field="", value="", revision="", validate_r
             if action:
                 raise ValueError("The issued Final report is locked.")
             snapshot = json.loads(row[1])
+            if include_insight_history:
+                cached = _flash_history(db, *key, snapshot["currency"], months=12)
+                snapshot["insight_history"] = {**snapshot["history"], **cached}
             if include_growth_history:
                 cached = _flash_history(db, *key, snapshot["currency"], months=HISTORY_MONTHS)
                 missing = {period: report for period, report in cached.items() if period not in snapshot["history"]}

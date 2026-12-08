@@ -7131,7 +7131,8 @@ def management_period_page(request, year, month, kind, estimate=""):
         </nav>"""
     if not month:
         body += f"<p>Sync a month in Profit &amp; Loss or Month status to start a {kind} report.</p>"
-    elif (snapshot := (quickbooks.final_snapshot(month) if final else quickbooks.flash_snapshot(month))) is None:
+    elif (snapshot := (quickbooks.final_snapshot(month, include_insight_history=True)
+                       if final else quickbooks.flash_snapshot(month))) is None:
         if final:
             return PlainTextResponse("Sync this month on the P&L before opening Final.", 404)
         body += f"""<section class="panel"><h2>Flash · {qbo_month_date(month):%B %Y}</h2>
@@ -7187,7 +7188,9 @@ def management_period_page(request, year, month, kind, estimate=""):
                          + tile_period("Month", value, share, comparisons[0], yoy)
                          + tile_period("YTD", year_value, year_share, year_previous, year_variance)
                          + "</div></div>")
-        cost_of_sales, (freight, freight_averages), overheads, bridge = management_pnl.flash_insights(snapshot)
+        cost_of_sales, (freight, freight_averages), overheads, bridge = management_pnl.flash_insights(
+            snapshot, rolling_history=snapshot.get("insight_history"),
+        )
         commentary = management_pnl.flash_commentary(snapshot, results, ytd, prior_ytd)
         if final:
             commentary += (("Changes since Flash", management_pnl.final_variance_summary(snapshot)),)
@@ -7211,9 +7214,11 @@ def management_period_page(request, year, month, kind, estimate=""):
             tone = "down" if change > 0 else "up" if change < 0 else "flat"
             return f'<span class="flash-change flash-change-{tone}">{label}</span>'
 
+        rolling_basis = "prior 12-month average from saved P&L history" if final else "prior 12-month average"
+
         def movement_panel(title, entries):
             if entries is None:
-                content = ("<p>The issued Flash does not contain all 12 preceding months.</p>" if issued else
+                content = ("<p>The issued Flash does not contain all 12 preceding months.</p>" if issued and not final else
                            "<p>Sync all 12 preceding months to see this comparison.</p>")
             elif not entries:
                 content = "<p>No account movements against the prior 12-month average.</p>"
@@ -7225,7 +7230,7 @@ def management_period_page(request, year, month, kind, estimate=""):
                     lines.append(f'<li><strong>{escape(label)}</strong><span>{tile_money(value)} '
                                  f'<small>vs {tile_money(average)}</small> {badge}</span></li>')
                 content = f'<ul class="flash-insight-list">{"".join(lines)}</ul>'
-            return (f'<section><h3>{title}</h3><p>Largest movements vs the prior 12-month average</p>'
+            return (f'<section><h3>{title}</h3><p>Largest movements vs the {rolling_basis}</p>'
                     f'{content}</section>')
 
         freight_rows = []
@@ -7242,7 +7247,7 @@ def management_period_page(request, year, month, kind, estimate=""):
             total_class = ' class="flash-freight-total"' if index in (2, 4) else ""
             freight_rows.append(f'<li{total_class}><strong>{label}</strong>'
                                 f'<span>{tile_money(value)}{prior_text}</span></li>')
-        freight_caption = f"{kind} month vs the prior 12-month average" if freight_averages is not None else f"{kind} month"
+        freight_caption = f"{kind} month vs the {rolling_basis}" if freight_averages is not None else f"{kind} month"
         graphic = f"""<div class="flash-insights">
           {movement_panel("Cost of sales", cost_of_sales)}
           <section><h3>Freight</h3><p>{freight_caption}</p>

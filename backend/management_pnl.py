@@ -330,7 +330,7 @@ def flash_ytd(snapshot, current):
     return accumulate(range(start, end), current), accumulate(range(start - 12, end - 11))
 
 
-def flash_insights(snapshot):
+def flash_insights(snapshot, *, rolling_history=None):
     mappings = snapshot["mappings"]
     current_accounts = {}
     current, _ = summarize(snapshot["report"], current_accounts, mappings, snapshot["estimates"])
@@ -338,7 +338,8 @@ def flash_insights(snapshot):
     last_year = snapshot["history"].get(f"{year - 1:04d}-{month:02d}")
     prior = summarize(last_year, mappings=mappings)[0] if last_year is not None else None
     end = year * 12 + month - 1
-    history = [snapshot["history"].get(f"{step // 12:04d}-{step % 12 + 1:02d}")
+    rolling_history = snapshot["history"] if rolling_history is None else rolling_history
+    history = [rolling_history.get(f"{step // 12:04d}-{step % 12 + 1:02d}")
                for step in range(end - 12, end)]
     history_accounts = []
     if all(report is not None for report in history):
