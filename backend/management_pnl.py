@@ -225,22 +225,30 @@ def final_variance_summary(snapshot):
     net = actual["PROFIT AFTER TAX"] - prior["PROFIT AFTER TAX"]
     summary = ("Net profit matched the issued Flash." if not net else
                f"Net profit was {money(net)} {'above' if net > 0 else 'below'} the issued Flash.")
+    selected = drivers[:2]
+    remaining = net - sum(row[2] for row in selected)
+    material_gap = max(Decimal(100), abs(net) * Decimal("0.10"))
+    while abs(remaining) >= material_gap and len(selected) < min(4, len(drivers)):
+        driver = drivers[len(selected)]
+        selected.append(driver)
+        remaining -= driver[2]
     if drivers:
         summary += " " + " ".join(
             f"{label} {'increased' if change > 0 else 'reduced'} profit by {money(change)}."
-            for label, _, change in drivers[:2]
+            for label, _, change in selected
         )
+        if len(selected) < len(drivers) and abs(remaining) >= material_gap:
+            direction = "added" if remaining > 0 else "reduced profit by"
+            summary += f" Other movements {direction} {money(remaining)} overall."
     notes = snapshot.get("comments", {})
-    relevant = [heading for _, heading, _ in drivers[:2]]
-    if any(account_code(label) in FREIGHT.split() for label, _, _ in drivers[:2]):
+    relevant = [heading for _, heading, _ in selected]
+    if any(account_code(label) in FREIGHT.split() for label, _, _ in selected):
         relevant.append("FREIGHT")
     relevant.extend(heading for heading in FLASH_HEADINGS if actual[heading] != prior[heading])
     comment = next((" ".join(notes[heading].split()) for heading in relevant if notes.get(heading, "").strip()), "")
     if comment:
         excerpt = comment if len(comment) <= 180 else comment[:177].rsplit(" ", 1)[0] + "..."
         summary += f" Recorded explanation for a variance: {excerpt}"
-    elif drivers:
-        summary += " No explanation was recorded for the variances."
     return summary
 
 
