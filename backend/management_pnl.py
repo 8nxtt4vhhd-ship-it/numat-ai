@@ -330,7 +330,7 @@ def flash_ytd(snapshot, current):
     return accumulate(range(start, end), current), accumulate(range(start - 12, end - 11))
 
 
-def flash_insights(snapshot, *, rolling_history=None):
+def flash_insights(snapshot, *, rolling_history=None, exclude_year_end_payroll_reclass=False):
     mappings = snapshot["mappings"]
     current_accounts = {}
     current, _ = summarize(snapshot["report"], current_accounts, mappings, snapshot["estimates"])
@@ -339,8 +339,8 @@ def flash_insights(snapshot, *, rolling_history=None):
     prior = summarize(last_year, mappings=mappings)[0] if last_year is not None else None
     end = year * 12 + month - 1
     rolling_history = snapshot["history"] if rolling_history is None else rolling_history
-    history = [rolling_history.get(f"{step // 12:04d}-{step % 12 + 1:02d}")
-               for step in range(end - 12, end)]
+    periods = [f"{step // 12:04d}-{step % 12 + 1:02d}" for step in range(end - 12, end)]
+    history = [rolling_history.get(period) for period in periods]
     history_accounts = []
     if all(report is not None for report in history):
         for report in history:
@@ -364,6 +364,12 @@ def flash_insights(snapshot, *, rolling_history=None):
             return result
 
         historical_amounts = [group_period(period) for period in history_accounts]
+        if exclude_year_end_payroll_reclass and "2026-03" in periods:
+            march = historical_amounts[periods.index("2026-03")]
+            key = ("code", "5150")
+            if march.get(key, Decimal(0)) < 0:
+                # 25 - 26 YE ADJ moved officer compensation out of indirect labor.
+                march[key] += Decimal("161844.27")
         current_amounts = group_period(current_accounts)
         moves = []
         for key, (code, label) in accounts.items():
