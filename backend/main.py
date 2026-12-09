@@ -2159,15 +2159,19 @@ def render_org_chart_structure_editor(selected_group):
             </form>
         """)
     section_rows = []
+    remove_section_button = """
+        <button class="button secondary small-button" type="submit" name="action" value="remove-section"
+            formnovalidate onclick="return confirm('Remove this section and move its contacts to Unassigned?');">Remove</button>
+    """ if len(structure["business_sections"]) > 1 else ""
     for section in structure["business_sections"]:
         section_rows.append(f"""
             <form method="post" action="/organisation-chart/structure" class="org-structure-row">
                 <input type="hidden" name="group" value="{escape(selected_group)}">
-                <input type="hidden" name="action" value="rename-section">
                 <input type="hidden" name="key" value="{escape(section['key'])}">
                 <span class="small muted">Section</span>
                 <input name="label" value="{escape(section['label'])}" maxlength="50" required>
-                <button class="button secondary small-button" type="submit">Save title</button>
+                <button class="button secondary small-button" type="submit" name="action" value="rename-section">Save title</button>
+                {remove_section_button}
             </form>
         """)
     has_intermediate = any(item["key"] not in {"section-lead", "regional", "branch"} for item in structure["layers"])
@@ -8790,7 +8794,7 @@ def post_organisation_chart_structure(
     selected_group = group if group in ORG_CHART_GROUPS else ""
     label = " ".join(str(label or "").strip().split())[:50]
     key = str(key or "").strip().lower()
-    if not selected_group or not label:
+    if not selected_group or (not label and action != "remove-section"):
         return RedirectResponse(url=f"/organisation-chart-view?group={quote(group)}&error=Enter+a+valid+title.", status_code=303)
     structures = load_org_chart_structures()
     structure = get_org_chart_structure(selected_group)
@@ -8799,11 +8803,27 @@ def post_organisation_chart_structure(
         if not matched:
             return RedirectResponse(url=f"/organisation-chart-view?group={quote(selected_group)}&error=Layer+not+found.", status_code=303)
         matched["label"] = label
-    elif action == "rename-section":
+    elif action in {"rename-section", "remove-section"}:
         matched = next((item for item in structure["business_sections"] if item["key"] == key), None)
         if not matched:
             return RedirectResponse(url=f"/organisation-chart-view?group={quote(selected_group)}&error=Section+not+found.", status_code=303)
-        matched["label"] = label
+        if action == "rename-section":
+            matched["label"] = label
+        else:
+            if len(structure["business_sections"]) <= 1:
+                return RedirectResponse(url=f"/organisation-chart-view?group={quote(selected_group)}&error=Keep+at+least+one+business+section.", status_code=303)
+            contacts = load_strategic_contacts()
+            affected = [
+                item for item in contacts
+                if get_org_chart_group_key(item.get("organization")) == selected_group
+                and str(item.get("org_chart_section") or "").strip().lower() == key
+            ]
+            for item in affected:
+                item.update(org_chart_tier="", org_chart_section="", org_chart_parent_id="", org_chart_order=0)
+            if affected:
+                save_strategic_contacts(contacts)
+                clear_strategic_contact_workspace_cache()
+            structure["business_sections"].remove(matched)
     elif action == "add-layer":
         if any(item["key"] not in {"section-lead", "regional", "branch"} for item in structure["layers"]):
             return RedirectResponse(url=f"/organisation-chart-view?group={quote(selected_group)}&error=This+version+supports+one+additional+management+layer.", status_code=303)
@@ -40710,7 +40730,7 @@ def render_page(title, body, top_right="", show_title=True, show_nav=True, main_
                         padding: 8px;
                         border: 1px solid #d5dce5;
                         border-radius: 10px;
-                        background: #f2f4f7;
+                        background: #f7f8fa;
                     }}
 
                     .hierarchy-nested-management-zone > .hierarchy-regional-zone {{
@@ -41180,6 +41200,11 @@ def render_page(title, body, top_right="", show_title=True, show_nav=True, main_
                         font-size: 11px;
                         font-weight: 700;
                         text-transform: uppercase;
+                    }}
+
+                    .hierarchy-nested-management-zone > .hierarchy-subordinate-head {{
+                        font-weight: 500;
+                        text-transform: none;
                     }}
 
                     .hierarchy-subordinate-head::-webkit-details-marker {{
