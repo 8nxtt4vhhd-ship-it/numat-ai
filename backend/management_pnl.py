@@ -479,13 +479,17 @@ def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date):
 
     def results(actual, prior):
         sales, gross, net = (actual[key] for key in ("INCOME", "GP", "PROFIT AFTER TAX"))
-        margin = f" with a gross margin of {gross / sales:.1%}" if sales else ""
-        net_label = "net profit" if net >= 0 else "net loss"
-        output = f"Sales were {money(sales)}{margin} and {net_label} was {money(abs(net))}."
-        if prior and prior["INCOME"] is not None and prior["PROFIT AFTER TAX"] is not None:
+        output = f"Sales are {money(sales)}."
+        if sales > 0:
+            output = (f"Sales are {money(sales)}, gross profit margin is {gross / sales:.1%}, "
+                      f"and net profit margin is {net / sales:.1%}.")
+        if prior and prior["INCOME"] is not None:
             sales_change = comparison(sales, prior["INCOME"])
-            net_change = comparison(net, prior["PROFIT AFTER TAX"])
-            output += f" Against the same period last year, sales were {sales_change} and the net result was {net_change}."
+            output += f" Against the same period last year, sales are {sales_change}."
+            if sales > 0 and prior["INCOME"] > 0 and all(prior[key] is not None for key in ("GP", "PROFIT AFTER TAX")):
+                gross_change = (gross / sales - prior["GP"] / prior["INCOME"]) * 100
+                net_change = (net / sales - prior["PROFIT AFTER TAX"] / prior["INCOME"]) * 100
+                output += f" Gross margin is {gross_change:+.1f} pp and net margin is {net_change:+.1f} pp versus last year."
         else:
             output += " The matching prior-year figures are unavailable."
         return output
@@ -499,7 +503,7 @@ def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date):
         baseline_rate = baseline["COST OF GOODS SOLD"] / baseline_sales
         rate = actual_cost / sales
         points = (rate - baseline_rate) * 100
-        prefix = f" Cost of sales was {rate:.1%} of sales versus {baseline_rate:.1%} {period_label}"
+        prefix = f" Cost of sales is {rate:.1%} of sales versus {baseline_rate:.1%} {period_label}"
         if abs(points) < Decimal("0.05"):
             return prefix + ", broadly in line after allowing for the change in sales."
         excess = actual_cost - sales * baseline_rate
@@ -526,11 +530,11 @@ def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date):
             display_limit = 4 if len(exceptions) == 4 else 3
             for label, actual, usual, change, adjusted in exceptions[:display_limit]:
                 basis = "sales-adjusted typical month" if adjusted else "typical month"
-                lines.append(f"{label} was {money(actual)}, {money(abs(change))} "
+                lines.append(f"{label} is {money(actual)}, {money(abs(change))} "
                              f"{'above' if change > 0 else 'below'} its {basis} of {money(usual)}")
             month_text += " " + ". ".join(lines) + "."
         else:
-            month_text += " No account movements stood out against the preceding 12 months."
+            month_text += " No account movements stand out against the preceding 12 months."
     else:
         month_text += " The prior 12-month comparison is unavailable."
     return (("Year to date", ytd_text), ("Current month", month_text))
