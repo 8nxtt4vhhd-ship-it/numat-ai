@@ -1075,6 +1075,12 @@ def map_filemaker_customer_master_record(record):
         "parent_org": normalize_text_value(
             get_field_value(field_data, config["customers_parent_org_field"])
         ),
+        **{
+            f"address_{line}": normalize_text_value(get_first_nonempty_field_value(
+                field_data, f"Address {line}", f"Address{line}", f"Companies 4::Address {line}"
+            ))
+            for line in range(1, 4)
+        },
         "city": normalize_text_value(
             get_field_value(field_data, config["customers_city_field"])
         ),

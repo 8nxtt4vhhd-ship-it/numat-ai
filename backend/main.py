@@ -21111,6 +21111,13 @@ def build_customer_summaries(orders, attention_by_customer, crm_activity_map=Non
 
         summaries.append({
             "customer": customer_name,
+            "address": ", ".join(filter(None, (
+                customer_record.get("address_1"),
+                customer_record.get("address_2"),
+                customer_record.get("address_3"),
+                customer_record.get("city"),
+                " ".join(filter(None, (customer_record.get("state"), customer_record.get("zip_code")))),
+            ))),
             "order_count": len(customer_orders),
             "crm_count": len(crm_activities),
             "state": (
@@ -21434,10 +21441,12 @@ def render_customer_summary_row(summary, return_to=""):
         ))
     customer_href = f"/customer-view?{urlencode(customer_query, quote_via=quote)}"
     customer_markup = f'<a class="customer-name-link" href="{escape(customer_href)}">{escape(customer_name)}</a>'
+    address = escape(summary.get("address") or "")
+    address_markup = f'<span class="customer-mobile-address" title="{address}">{address}</span>' if address else ""
 
     return f"""
         <tr id="{escape(row_id)}">
-            <td data-label="Customer">{customer_markup}</td>
+            <td data-label="Customer">{customer_markup}{address_markup}</td>
             <td data-label="Orders">{summary["order_count"]}</td>
             <td data-label="CRM">{summary["crm_count"]}</td>
             <td data-label="State">{escape(str(summary["state"]))}</td>
@@ -39802,6 +39811,8 @@ def render_page(title, body, top_right="", show_title=True, show_nav=True, main_
                         table-layout: fixed;
                     }}
 
+                    .customer-mobile-address {{ display: none; }}
+
                     .customers-table th,
                     .customers-table td {{
                         white-space: normal;
@@ -40214,23 +40225,32 @@ def render_page(title, body, top_right="", show_title=True, show_nav=True, main_
                     }}
 
                     .contacts-directory-table {{
-                        min-width: 1280px;
+                        width: 100%;
+                        min-width: 0;
+                    }}
+
+                    .contacts-directory-table th,
+                    .contacts-directory-table td {{
+                        min-width: 0;
+                        white-space: normal;
+                        overflow-wrap: anywhere;
+                        padding-inline: 8px;
                     }}
 
                     .contacts-directory-table th:nth-child(1),
-                    .contacts-directory-table td:nth-child(1) {{ width: 18%; }}
+                    .contacts-directory-table td:nth-child(1) {{ width: 16%; }}
                     .contacts-directory-table th:nth-child(2),
-                    .contacts-directory-table td:nth-child(2) {{ width: 14%; }}
+                    .contacts-directory-table td:nth-child(2) {{ width: 13%; }}
                     .contacts-directory-table th:nth-child(3),
-                    .contacts-directory-table td:nth-child(3) {{ width: 20%; }}
+                    .contacts-directory-table td:nth-child(3) {{ width: 17%; }}
                     .contacts-directory-table th:nth-child(4),
                     .contacts-directory-table td:nth-child(4),
                     .contacts-directory-table th:nth-child(5),
-                    .contacts-directory-table td:nth-child(5) {{ width: 12%; }}
+                    .contacts-directory-table td:nth-child(5) {{ width: 10%; }}
                     .contacts-directory-table th:nth-child(6),
                     .contacts-directory-table td:nth-child(6) {{ width: 8%; }}
                     .contacts-directory-table th:nth-child(7),
-                    .contacts-directory-table td:nth-child(7),
+                    .contacts-directory-table td:nth-child(7) {{ width: 14%; }}
                     .contacts-directory-table th:nth-child(8),
                     .contacts-directory-table td:nth-child(8) {{ width: 12%; }}
 
@@ -42598,7 +42618,6 @@ def render_page(title, body, top_right="", show_title=True, show_nav=True, main_
                             overflow: visible;
                         }}
 
-                        .customers-table thead,
                         .customer-detail-page .crm-timeline-table thead,
                         .customer-table-mobile-sort {{
                             display: grid;
@@ -42608,6 +42627,7 @@ def render_page(title, body, top_right="", show_title=True, show_nav=True, main_
                             align-items: center;
                         }}
 
+                        .customers-table thead,
                         .customer-detail-page .tall-table table:not(.crm-timeline-table) thead {{
                             display: none;
                         }}
@@ -42677,6 +42697,17 @@ def render_page(title, body, top_right="", show_title=True, show_nav=True, main_
 
                         .customers-table td:first-child::before {{
                             display: none;
+                        }}
+
+                        .customers-table .customer-mobile-address {{
+                            display: block;
+                            min-width: 0;
+                            color: var(--muted);
+                            font-size: 12px;
+                            line-height: 1.3;
+                            white-space: nowrap;
+                            overflow: hidden;
+                            text-overflow: ellipsis;
                         }}
 
                         .customers-table td {{
