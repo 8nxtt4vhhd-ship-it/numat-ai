@@ -20005,6 +20005,7 @@ def get_customer_view(
 
     body = f"""
         <div class="customer-detail-page">
+        {render_customer_detail_address(format_customer_address(customer_master_record))}
         {render_data_availability_banner(result, crm_result, master_data_result)}
         {status_markup}
 
@@ -21065,6 +21066,20 @@ def get_cached_customer_detail_crm_activities(
         return result
 
 
+def format_customer_address(record):
+    return ", ".join(filter(None, (
+        record.get("address_1"),
+        record.get("address_2"),
+        record.get("address_3"),
+        record.get("city"),
+        " ".join(filter(None, (record.get("state"), record.get("zip_code")))),
+    )))
+
+
+def render_customer_detail_address(address):
+    return f'<p class="customer-detail-address">{escape(address)}</p>' if address else ""
+
+
 def build_customer_summaries(orders, attention_by_customer, crm_activity_map=None, master_data_result=None, crm_activities=None):
     grouped_customers = group_by_customer(orders)
     summaries = []
@@ -21111,13 +21126,7 @@ def build_customer_summaries(orders, attention_by_customer, crm_activity_map=Non
 
         summaries.append({
             "customer": customer_name,
-            "address": ", ".join(filter(None, (
-                customer_record.get("address_1"),
-                customer_record.get("address_2"),
-                customer_record.get("address_3"),
-                customer_record.get("city"),
-                " ".join(filter(None, (customer_record.get("state"), customer_record.get("zip_code")))),
-            ))),
+            "address": format_customer_address(customer_record),
             "order_count": len(customer_orders),
             "crm_count": len(crm_activities),
             "state": (
@@ -21441,8 +21450,13 @@ def render_customer_summary_row(summary, return_to=""):
         ))
     customer_href = f"/customer-view?{urlencode(customer_query, quote_via=quote)}"
     customer_markup = f'<a class="customer-name-link" href="{escape(customer_href)}">{escape(customer_name)}</a>'
-    address = escape(summary.get("address") or "")
-    address_markup = f'<span class="customer-mobile-address" title="{address}">{address}</span>' if address else ""
+    address = summary.get("address") or ""
+    directions_url = "https://maps.apple.com/?" + urlencode({"daddr": address})
+    address_markup = (
+        f'<a class="customer-mobile-address" href="{escape(directions_url)}" '
+        f'aria-label="Directions to {escape(address)}">{escape(address)}</a>'
+        if address else ""
+    )
 
     return f"""
         <tr id="{escape(row_id)}">
@@ -39812,6 +39826,11 @@ def render_page(title, body, top_right="", show_title=True, show_nav=True, main_
                     }}
 
                     .customer-mobile-address {{ display: none; }}
+                    .customer-detail-address {{
+                        margin: -8px 0 12px;
+                        color: var(--muted);
+                        font-size: 12px;
+                    }}
 
                     .customers-table th,
                     .customers-table td {{
@@ -42708,6 +42727,7 @@ def render_page(title, body, top_right="", show_title=True, show_nav=True, main_
                             white-space: nowrap;
                             overflow: hidden;
                             text-overflow: ellipsis;
+                            text-decoration: underline;
                         }}
 
                         .customers-table td {{
