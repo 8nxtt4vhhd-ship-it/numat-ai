@@ -7561,14 +7561,14 @@ def management_period_pdf(month, kind):
         qbo_month_date(month)
     except ValueError:
         return PlainTextResponse("Choose a valid reporting month.", 400)
-    snapshot = (quickbooks.final_snapshot(month, include_growth_history=True) if kind == "Final"
+    snapshot = (quickbooks.final_snapshot(month, include_growth_history=True, include_insight_history=True) if kind == "Final"
                 else quickbooks.flash_snapshot(month))
     if snapshot is None:
         return PlainTextResponse(f"Prepare this month's {kind} report before exporting.", 404)
     from management_flash_pdf import flash_pdf
 
     return Response(
-        flash_pdf(snapshot), media_type="application/pdf",
+        flash_pdf(snapshot, exclude_year_end_payroll_reclass=quickbooks.production()), media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="numat-{kind.lower()}-{month}.pdf"',
                  "Cache-Control": "private, no-store"},
     )

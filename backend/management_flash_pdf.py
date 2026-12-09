@@ -23,7 +23,7 @@ MARGIN = 30
 CONTENT = WIDTH - 2 * MARGIN
 
 
-def flash_pdf(snapshot):
+def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
     stream = BytesIO()
     pdf = canvas.Canvas(stream, pagesize=(WIDTH, HEIGHT), pageCompression=1)
     period = date.fromisoformat(snapshot["month"] + "-01")
@@ -133,7 +133,10 @@ def flash_pdf(snapshot):
                 comparison += " vs last year"
             text(start, 161, comparison, 8, True, BLUE, max_width=space)
 
-    cost, (freight, average), overheads, bridge = management_pnl.flash_insights(snapshot)
+    cost, (freight, average), overheads, bridge = management_pnl.flash_insights(
+        snapshot, rolling_history=snapshot.get("insight_history"),
+        exclude_year_end_payroll_reclass=exclude_year_end_payroll_reclass,
+    )
     insight_width = (CONTENT - 12) / 2
 
     def insight(x, top, label, subtitle, items, empty):
