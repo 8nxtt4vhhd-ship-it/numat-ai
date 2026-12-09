@@ -234,7 +234,6 @@ def build_daily_dash_payload(production_result, orders_result=None, finance_resu
         },
         "average_debtor_days": finance_result.get("average_debtor_days") if finance_available else latest.get("aged_debtor_days"),
         "finance_refreshed_at": finance_result.get("last_refreshed", ""),
-        "supervisor_notes": str(latest.get("supervisor_notes") or "").strip(),
         "unavailable": [item for item in (
             "" if finance_available else "Aged debt bucket values",
             "Extrusion output",
@@ -354,10 +353,7 @@ def build_daily_dash_pdf(payload):
     if not old_rows: old_rows=[["-","No open orders available","-","-"]]
     new_table=[Paragraph("New and returning accounts",styles["Section"]),data_table(["Date","Customer","Detail"],new_rows,[23*mm,77*mm,43*mm])]
     old_table=[Paragraph("Oldest orders in house",styles["Section"]),data_table(["Order","Customer","Stage","Received"],old_rows,[20*mm,65*mm,25*mm,23*mm])]
-    story += [Table([[new_table,old_table]],colWidths=[doc.width/2,doc.width/2],style=[("VALIGN",(0,0),(-1,-1),"TOP"),("LEFTPADDING",(0,0),(-1,-1),0),("RIGHTPADDING",(0,0),(-1,-1),4*mm)]),Spacer(1,4*mm),Paragraph("Supervisor comments",styles["Section"])]
-    notes=payload.get("supervisor_notes") or "No supervisor comments were recorded in the production API record."
-    notes_table=Table([[Paragraph(notes,styles["BodyCompact"])]],colWidths=[doc.width],rowHeights=[28*mm])
-    notes_table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,-1),colors.HexColor("#F8FAFD")),("BOX",(0,0),(-1,-1),0.6,colors.HexColor(BORDER)),("VALIGN",(0,0),(-1,-1),"TOP"),("LEFTPADDING",(0,0),(-1,-1),4*mm),("RIGHTPADDING",(0,0),(-1,-1),4*mm),("TOPPADDING",(0,0),(-1,-1),3*mm)]))
+    story += [Table([[new_table,old_table]],colWidths=[doc.width/2,doc.width/2],style=[("VALIGN",(0,0),(-1,-1),"TOP"),("LEFTPADDING",(0,0),(-1,-1),0),("RIGHTPADDING",(0,0),(-1,-1),4*mm)])]
     new_order_rows = []
     for item in payload.get("new_orders_today", []):
         extra = item.get("extra") or {}
@@ -372,7 +368,7 @@ def build_daily_dash_pdf(payload):
         ])
     if not new_order_rows:
         new_order_rows = [["-", "-", "-", "No new orders were created today", "-", "-", "-"]]
-    story += [notes_table, PageBreak()]
+    story.append(PageBreak())
     story += [
         Table(
             [[Paragraph("NEW ORDERS PROCESSED TODAY", styles["DashTitle"]), Paragraph(date_label, styles["RightSmall"])]],
