@@ -1,8 +1,10 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
 from io import BytesIO
+from html import escape
 
 from app_settings import calculate_elapsed_invoice_target, get_daily_invoice_target
+from production_manager_report import REPORT_FIELDS
 
 
 BRAND_BLUE = "#245CFF"
@@ -386,5 +388,14 @@ def build_daily_dash_pdf(payload):
             font_size=7,
         ),
     ]
+    manager_report = payload.get("production_manager_report") or {}
+    if manager_report:
+        story += [PageBreak(), Paragraph("Production manager report", styles["DashTitle"]),
+                  Paragraph(date_label, styles["Small"])]
+        for field, label in REPORT_FIELDS.items():
+            answer = manager_report.get(field)
+            if answer:
+                story += [Spacer(1, 2*mm), Paragraph(label, styles["Section"]),
+                          Paragraph(escape(answer).replace("\n", "<br/>"), styles["BodyCompact"])]
     doc.build(story)
     return output.getvalue()

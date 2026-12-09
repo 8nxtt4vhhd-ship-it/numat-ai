@@ -13,6 +13,7 @@ load_dotenv(dotenv_path=BASE_DIR / ".env")
 
 from app_settings import get_daily_dash_report_settings
 from daily_dash import build_daily_dash_payload, build_daily_dash_pdf
+from production_manager_report import load_manager_report
 from data_sources import get_filemaker_order_limit, get_orders_for_analysis, write_filemaker_orders_cache
 from filemaker import fetch_order_records
 from finance import fetch_aged_debt_summary
@@ -84,6 +85,7 @@ def build_report(production_result, orders_result, finance_result, requested_day
         productivity_detail=productivity_detail,
     )
     report_day = payload["report_date"]
+    payload["production_manager_report"] = load_manager_report(report_day)
     return {
         "payload": payload,
         "content": build_daily_dash_pdf(payload),

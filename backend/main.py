@@ -174,6 +174,7 @@ from production import (
     operator_key,
     save_monthly_labour_trend,
 )
+from production_manager_report import REPORT_FIELDS, load_manager_report, save_manager_report
 from production_reports import (
     build_ai_analysis_docx,
     build_ai_report_facts,
@@ -9313,8 +9314,128 @@ def resolve_monthly_labour_trend_range(period_end, months=6):
     return start_month.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d")
 
 
+def render_production_manager_report_dialog(start, end):
+    today = get_analysis_today().date().isoformat()
+    fields = []
+    for key, label in REPORT_FIELDS.items():
+        if key in {"below_target", "bag_changed"}:
+            control = f'<select name="{key}"><option value="">Select…</option><option>Yes</option><option>No</option></select>'
+        else:
+            control = f'<textarea name="{key}" rows="2" maxlength="4000"></textarea>'
+        fields.append(f'<label><span class="manager-report-label">{label}</span>{control}</label>')
+    return f"""
+        <button type="button" class="button small-button" id="open-manager-report">Add today's report</button>
+        <style>
+            #manager-report {{
+                box-sizing:border-box; width:min(760px,calc(100vw - 24px));
+                max-width:calc(100vw - 24px);
+                max-height:calc(100dvh - 24px); overflow-y:auto;
+                padding:14px; border:1px solid var(--border); border-radius:12px;
+                font-size:.875rem; line-height:1.25;
+            }}
+            #manager-report-title {{ font-size:1.2rem; margin:0 0 10px; }}
+            #manager-report form, #manager-report fieldset {{ display:grid; gap:8px; min-width:0; }}
+            #manager-report fieldset {{ grid-template-columns:repeat(2,minmax(0,1fr)); border:0; margin:0; padding:0; }}
+            #manager-report fieldset label:last-child {{ grid-column:1 / -1; }}
+            #manager-report label {{
+                display:grid; grid-template-columns:minmax(0,1fr);
+                gap:3px; align-content:start; min-width:0; font-size:inherit;
+            }}
+            #manager-report .manager-report-label {{ white-space:normal; overflow-wrap:anywhere; }}
+            #manager-report input, #manager-report select, #manager-report textarea {{
+                box-sizing:border-box; width:100%; min-width:0; min-height:32px;
+                margin:0; padding:4px 7px; font:inherit;
+            }}
+            #manager-report input[type=date] {{ width:min(100%,12rem); }}
+            #manager-report textarea {{ height:44px; resize:vertical; }}
+            #manager-report [role=status] {{ margin:0; }}
+            #manager-report [role=status]:empty {{ display:none; }}
+            #manager-report .manager-report-actions {{ display:flex; flex-wrap:wrap; gap:8px; }}
+            #manager-report .manager-report-actions button {{
+                width:auto; min-width:0; min-height:34px; margin:0; padding:5px 12px; font-size:inherit;
+            }}
+            @media(max-width:540px) {{
+                #manager-report fieldset {{ grid-template-columns:minmax(0,1fr); }}
+            }}
+        </style>
+        <dialog id="manager-report" aria-labelledby="manager-report-title">
+            <h2 id="manager-report-title">Production manager report</h2>
+            <form method="post" action="/production-analysis/manager-report">
+                <input type="hidden" name="start" value="{escape(start)}">
+                <input type="hidden" name="end" value="{escape(end)}">
+                <label>Report date <input type="date" name="day" value="{today}" max="{today}" required></label>
+                <fieldset disabled>{''.join(fields)}</fieldset>
+                <p role="status"></p>
+                <div class="manager-report-actions"><button type="submit" disabled>Save report</button>
+                <button type="button" class="button secondary" id="close-manager-report">Close</button></div>
+            </form>
+        </dialog>
+        <script>
+        (() => {{
+            const dialog = document.getElementById('manager-report');
+            const form = dialog.querySelector('form');
+            const day = form.elements.day;
+            const fields = form.querySelector('fieldset');
+            const save = form.querySelector('[type=submit]');
+            const status = form.querySelector('[role=status]');
+            let request = 0;
+            async function load() {{
+                const current = ++request;
+                fields.disabled = save.disabled = true;
+                status.textContent = 'Loading report…';
+                try {{
+                    const response = await fetch('/production-analysis/manager-report?' + new URLSearchParams({{day: day.value}}));
+                    if (!response.ok) throw new Error();
+                    const answers = await response.json();
+                    if (current !== request) return;
+                    for (const input of fields.elements) input.value = answers[input.name] || '';
+                    status.textContent = Object.keys(answers).length ? 'Editing saved report' : '';
+                    fields.disabled = save.disabled = false;
+                }} catch {{
+                    if (current === request) status.textContent = 'Could not load this date. Choose a valid date or reopen the report.';
+                }}
+            }}
+            day.addEventListener('change', load);
+            document.getElementById('open-manager-report').onclick = () => {{ dialog.showModal(); load(); }};
+            document.getElementById('close-manager-report').onclick = () => dialog.close();
+        }})();
+        </script>
+    """
+
+
+@app.get("/production-analysis/manager-report")
+def get_production_manager_report(day: date):
+    if not get_current_session_user():
+        return JSONResponse({"error": "Sign in required."}, status_code=401)
+    return JSONResponse(load_manager_report(day.isoformat()), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/production-analysis/manager-report")
+async def post_production_manager_report(request: Request):
+    if not get_current_session_user():
+        return RedirectResponse("/login", status_code=303)
+    form = await request.form()
+    try:
+        day = date.fromisoformat(str(form.get("day", "")))
+    except ValueError:
+        return PlainTextResponse("Choose a valid report date.", status_code=400)
+    if day > get_analysis_today().date():
+        return PlainTextResponse("Choose today or an earlier date.", status_code=400)
+    answers = {key: str(form.get(key, "")).strip() for key in REPORT_FIELDS}
+    if any(len(answer) > 4000 for answer in answers.values()) or any(
+        answers[key] not in {"", "Yes", "No"} for key in ("below_target", "bag_changed")
+    ):
+        return PlainTextResponse("Check the report answers and try again.", status_code=400)
+    if not any(answers.values()):
+        return PlainTextResponse("Enter at least one answer before saving.", status_code=400)
+    save_manager_report(day.isoformat(), answers)
+    record_audit_event("save-production-manager-report", target=day.isoformat(), area="production")
+    query = urlencode({key: form.get(key, "") for key in ("start", "end")})
+    return RedirectResponse(f"/production-analysis-view?{query}&manager_report_saved={day.isoformat()}", status_code=303)
+
+
 @app.get("/production-analysis-view", response_class=HTMLResponse)
-def production_analysis_view(days: int = 90, start: str = "", end: str = "", refresh: str = ""):
+def production_analysis_view(days: int = 90, start: str = "", end: str = "", refresh: str = "", manager_report_saved: str = ""):
     force_refresh = str(refresh or "").strip().lower() in {"1", "true", "yes", "on"}
     cached_range = get_last_productivity_detail_range() if not start and not end and not force_refresh else None
     period_start, period_end = cached_range or resolve_production_date_range(start, end, fallback_days=days)
@@ -9369,6 +9490,7 @@ def production_analysis_view(days: int = 90, start: str = "", end: str = "", ref
             </div>
             <div class="production-toolbar-actions">
                 {render_production_date_control(period_start, period_end)}
+                {render_production_manager_report_dialog(period_start, period_end)}
                 <a class="button secondary small-button" href="/production-analysis-view?{urlencode({'start': period_start, 'end': period_end, 'refresh': '1'})}">Refresh</a>
                 <a class="button secondary small-button" href="/production-analysis/export-anomalies?{urlencode({'start': period_start, 'end': period_end})}">Export anomalies</a>
                 <form method="post" action="/production-analysis/export-ai-report" class="production-report-form">
@@ -9379,6 +9501,7 @@ def production_analysis_view(days: int = 90, start: str = "", end: str = "", ref
                 </form>
             </div>
         </section>
+        {f'<p role="status">Production manager report saved for {escape(manager_report_saved)}.</p>' if manager_report_saved else ''}
         {render_data_availability_banner(payload)}
         <div class="production-kpi-grid">
             <div><span>Average press throughput</span><strong>{format_production_number(summary.get('average_press_throughput'))}</strong><small>FF1 + FF2 + FF3 LF per completed day</small></div>
