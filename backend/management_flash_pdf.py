@@ -178,17 +178,23 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
     page_header(2)
     text(MARGIN, 83, "Reporting detail", 13, True)
     edges = [MARGIN, MARGIN + 200, MARGIN + 292, MARGIN + 388, MARGIN + 487, MARGIN + 600, WIDTH - MARGIN]
+    headers = ("Reporting line", kind, "Prior year", "% of sales", "YoY variance", "Vs 12-month avg.")
+    if kind == "Final":
+        headers = (headers[0], period.strftime("%B"), *headers[2:], "YTD", "Last YTD")
+        edges = [MARGIN + offset for offset in (0, 175, 265, 355, 420, 495, 592, 687)] + [WIDTH - MARGIN]
     rect(MARGIN, 105, CONTENT, 20, PALE)
-    for i, label in enumerate(("Reporting line", kind, "Prior year", "% of sales", "YoY variance", "Vs 12-month avg.")):
+    for i, label in enumerate(headers):
         text(edges[i + 1] - 8 if i else MARGIN + 8, 111, label, 8, True, right=bool(i))
     for i, (label, _, value, share, prior, yoy, rolling) in enumerate(rows):
         top = 125 + i * 15
         highlight = label in {"GP", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"}
         rect(MARGIN, top, CONTENT, 15, BLUE if highlight else (PALE if i % 2 else white))
         ink = white if highlight else DARK
-        text(MARGIN + 8, top + 3, label, 8, highlight, ink, max_width=184)
-        for column, figure in enumerate((number(value, 2), number(prior[0], 2), percent(share),
-                                         percent(yoy), percent(rolling)), 1):
+        text(MARGIN + 8, top + 3, label, 8, highlight, ink, max_width=edges[1] - MARGIN - 16)
+        figures = (number(value, 2), number(prior[0], 2), percent(share), percent(yoy), percent(rolling))
+        if kind == "Final":
+            figures += (number((ytd or {}).get(label), 2), number((previous_ytd or {}).get(label), 2))
+        for column, figure in enumerate(figures, 1):
             text(edges[column + 1] - 8, top + 3, figure, 8, highlight or column == 1, ink, True)
 
     text(MARGIN, 368, "Same month across four years", 13, True)

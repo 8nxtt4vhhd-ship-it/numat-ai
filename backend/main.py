@@ -7286,12 +7286,17 @@ def management_period_page(request, year, month, kind, estimate=""):
                 )
             comparison_cards.append(f'<section><h3>{label}</h3><ul>{"".join(chart_rows)}</ul></section>')
         report_rows = []
+        report_month_label = qbo_month_date(month).strftime("%B") if final else kind
+        ytd_headers = '<th>YTD</th><th>Last YTD</th>' if final else ""
         for heading, _, estimate, share, comparisons, yoy, rolling in results:
             highlight = "flash-total" if heading in {"GP", "PROFIT BEFORE TAX", "PROFIT AFTER TAX"} else ""
             numbers = (f'<td class="flash-value">{cell(estimate)}</td>'
                        f'<td>{cell(comparisons[0])}</td>')
+            ytd_cells = (f'<td>{cell((ytd or {}).get(heading))}</td>'
+                         f'<td>{cell((prior_ytd or {}).get(heading))}</td>') if final else ""
             report_rows.append(f'<tr class="{highlight}"><th scope="row">{escape(heading)}</th>{numbers}'
-                               f'<td>{cell(share, True)}</td><td>{cell(yoy, True)}</td><td>{cell(rolling, True)}</td></tr>')
+                               f'<td>{cell(share, True)}</td><td>{cell(yoy, True)}</td><td>{cell(rolling, True)}</td>'
+                               f'{ytd_cells}</tr>')
         account_panel = ""
         if not issued and not final:
             accounts = []
@@ -7348,7 +7353,7 @@ def management_period_page(request, year, month, kind, estimate=""):
         {account_panel}{comparison_panel}
         <h3 class="flash-detail-title">Reporting detail</h3>
         <div class="flash-scroll flash-report-detail"><table><thead><tr><th>Reporting line</th>
-          <th>{kind}</th><th>Prior year</th><th>% of sales</th><th>YoY variance</th><th>Vs 12-month avg.</th>
+          <th>{report_month_label}</th><th>Prior year</th><th>% of sales</th><th>YoY variance</th><th>Vs 12-month avg.</th>{ytd_headers}
           </tr></thead><tbody>{''.join(report_rows)}</tbody></table></div>
         <div class="flash-history-charts" role="group" aria-label="Three-year comparison">{"".join(comparison_cards)}</div>
         {commentary_panel}{issue}{reopen}</section>"""

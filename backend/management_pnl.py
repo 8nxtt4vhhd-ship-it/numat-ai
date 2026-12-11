@@ -325,7 +325,7 @@ def flash_ytd(snapshot, current):
                 return None
             values.append(summarize(raw, mappings=snapshot["mappings"])[0])
         return {heading: sum(row[heading] for row in values)
-                for heading in ("INCOME", "COST OF GOODS SOLD", "GP", "PROFIT AFTER TAX")}
+                for heading in FLASH_HEADINGS}
 
     return accumulate(range(start, end), current), accumulate(range(start - 12, end - 11))
 
