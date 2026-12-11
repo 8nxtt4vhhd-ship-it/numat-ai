@@ -188,6 +188,7 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
                    "Vs 12-month avg.", "YTD", "Prior YTD", "YTD YoY variance")
         edges = [MARGIN + offset for offset in (0, 170, 242, 314, 387, 452, 545, 622, 699)] + [WIDTH - MARGIN]
     rect(MARGIN, 105, CONTENT, 20, PALE)
+    bold_columns = {1, headers.index("YTD")} if kind == "Final" else {1}
     for i, label in enumerate(headers):
         text(edges[i + 1] - 8 if i else MARGIN + 8, 111, label, 8, True, right=bool(i))
     for i, (label, _, value, share, prior, yoy, rolling) in enumerate(rows):
@@ -204,7 +205,7 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
             previous = (previous_ytd or {}).get(label)
             figures += (number(current), number(previous), percent(management_pnl.reporting_yoy(label, current, previous)))
         for column, figure in enumerate(figures, 1):
-            text(edges[column + 1] - 8, top + 3, figure, 8, highlight or column == 1, ink, True)
+            text(edges[column + 1] - 8, top + 3, figure, 8, highlight or column in bold_columns, ink, True)
 
     text(MARGIN, 368, "Same month across four years", 13, True)
     for i, (key, label) in enumerate(cards):

@@ -7303,7 +7303,8 @@ def management_period_page(request, year, month, kind, estimate=""):
                 current = (ytd or {}).get(heading)
                 previous = (prior_ytd or {}).get(heading)
                 ytd_yoy = management_pnl.reporting_yoy(heading, current, previous)
-                ytd_cells = f'<td>{cell(current)}</td><td>{cell(previous)}</td><td>{cell(ytd_yoy, True)}</td>'
+                ytd_cells = (f'<td class="flash-value">{cell(current)}</td>'
+                             f'<td>{cell(previous)}</td><td>{cell(ytd_yoy, True)}</td>')
             report_rows.append(f'<tr class="{highlight}"><th scope="row">{escape(heading)}</th>{numbers}'
                                f'{monthly}<td>{cell(rolling, True)}</td>'
                                f'{ytd_cells}</tr>')
