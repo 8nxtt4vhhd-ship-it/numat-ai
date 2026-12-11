@@ -184,12 +184,16 @@ def flash_rows(snapshot):
         previous = comparisons[0]
         average = sum(period[heading] for period in trailing) / 12 if all(p is not None for p in trailing) else None
         sales_share = value / flash["INCOME"] if heading in FLASH_SALES_SHARE and flash["INCOME"] else None
-        yoy = None
-        if previous and heading != "TAXES":
-            yoy = (value - previous) / (abs(previous) if heading in FLASH_ABSOLUTE_YOY else previous)
+        yoy = reporting_yoy(heading, value, previous)
         rolling = (value - average) / abs(average) if average and heading != "TAXES" else None
         rows.append((heading, original[heading], value, sales_share, comparisons, yoy, rolling))
     return rows
+
+
+def reporting_yoy(heading, current, prior):
+    if current is None or not prior or heading == "TAXES":
+        return None
+    return (current - prior) / (abs(prior) if heading in FLASH_ABSOLUTE_YOY else prior)
 
 
 def final_comparisons(snapshot, rows):

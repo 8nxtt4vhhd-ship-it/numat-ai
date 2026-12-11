@@ -184,8 +184,9 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
     edges = [MARGIN, MARGIN + 200, MARGIN + 292, MARGIN + 388, MARGIN + 487, MARGIN + 600, WIDTH - MARGIN]
     headers = ("Reporting line", kind, "Prior year", "% of sales", "YoY variance", "Vs 12-month avg.")
     if kind == "Final":
-        headers = (headers[0], period.strftime("%B"), *headers[2:], "YTD", "Last YTD")
-        edges = [MARGIN + offset for offset in (0, 175, 265, 355, 420, 495, 592, 687)] + [WIDTH - MARGIN]
+        headers = ("Reporting line", period.strftime("%B"), "Prior year", "YoY variance", "% of sales",
+                   "Vs 12-month avg.", "YTD", "Prior YTD", "YTD YoY variance")
+        edges = [MARGIN + offset for offset in (0, 170, 242, 314, 387, 452, 545, 622, 699)] + [WIDTH - MARGIN]
     rect(MARGIN, 105, CONTENT, 20, PALE)
     for i, label in enumerate(headers):
         text(edges[i + 1] - 8 if i else MARGIN + 8, 111, label, 8, True, right=bool(i))
@@ -195,9 +196,13 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
         rect(MARGIN, top, CONTENT, 15, BLUE if highlight else (PALE if i % 2 else white))
         ink = white if highlight else DARK
         text(MARGIN + 8, top + 3, label, 8, highlight, ink, max_width=edges[1] - MARGIN - 16)
-        figures = (number(value, amount_digits), number(prior[0], amount_digits), percent(share), percent(yoy), percent(rolling))
+        month_percentages = (yoy, share) if kind == "Final" else (share, yoy)
+        figures = (number(value, amount_digits), number(prior[0], amount_digits),
+                   *(percent(value) for value in month_percentages), percent(rolling))
         if kind == "Final":
-            figures += (number((ytd or {}).get(label)), number((previous_ytd or {}).get(label)))
+            current = (ytd or {}).get(label)
+            previous = (previous_ytd or {}).get(label)
+            figures += (number(current), number(previous), percent(management_pnl.reporting_yoy(label, current, previous)))
         for column, figure in enumerate(figures, 1):
             text(edges[column + 1] - 8, top + 3, figure, 8, highlight or column == 1, ink, True)
 
