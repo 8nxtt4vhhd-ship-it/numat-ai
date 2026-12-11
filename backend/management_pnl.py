@@ -236,7 +236,7 @@ def final_variance_summary(snapshot):
     symbol = {"USD": "$", "GBP": "£", "EUR": "€"}.get(currency, currency + " " if currency else "")
 
     def money(value):
-        return f"{symbol}{abs(value):,.2f}"
+        return f"{symbol}{abs(value):,.0f}"
 
     net = actual["PROFIT AFTER TAX"] - prior["PROFIT AFTER TAX"]
     summary = ("Net profit matched the issued Flash." if not net else
@@ -460,7 +460,7 @@ def _unusual_flash_accounts(snapshot, history_reports, history_totals, current_s
     return sorted(exceptions, key=lambda item: (-abs(item[3]), item[0]))
 
 
-def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date):
+def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date, *, percent_digits=1):
     """Summarize the verified figures without inferring causes from ledger data."""
     current = {row[0]: row[2] for row in rows}
     previous = {row[0]: row[4][0] for row in rows}
@@ -481,15 +481,15 @@ def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date):
         sales, gross, net = (actual[key] for key in ("INCOME", "GP", "PROFIT AFTER TAX"))
         output = f"Sales are {money(sales)}."
         if sales > 0:
-            output = (f"Sales are {money(sales)}, gross profit margin is {gross / sales:.1%}, "
-                      f"and net profit margin is {net / sales:.1%}.")
+            output = (f"Sales are {money(sales)}, gross profit margin is {gross / sales:.{percent_digits}%}, "
+                      f"and net profit margin is {net / sales:.{percent_digits}%}.")
         if prior and prior["INCOME"] is not None:
             sales_change = comparison(sales, prior["INCOME"])
             output += f" Against the same period last year, sales are {sales_change}."
             if sales > 0 and prior["INCOME"] > 0 and all(prior[key] is not None for key in ("GP", "PROFIT AFTER TAX")):
                 gross_change = (gross / sales - prior["GP"] / prior["INCOME"]) * 100
                 net_change = (net / sales - prior["PROFIT AFTER TAX"] / prior["INCOME"]) * 100
-                output += f" Gross margin is {gross_change:+.1f} pp and net margin is {net_change:+.1f} pp versus last year."
+                output += f" Gross margin is {gross_change:+.{percent_digits}f} pp and net margin is {net_change:+.{percent_digits}f} pp versus last year."
         else:
             output += " The matching prior-year figures are unavailable."
         return output
@@ -503,11 +503,11 @@ def flash_commentary(snapshot, rows, year_to_date, previous_year_to_date):
         baseline_rate = baseline["COST OF GOODS SOLD"] / baseline_sales
         rate = actual_cost / sales
         points = (rate - baseline_rate) * 100
-        prefix = f" Cost of sales is {rate:.1%} of sales versus {baseline_rate:.1%} {period_label}"
+        prefix = f" Cost of sales is {rate:.{percent_digits}%} of sales versus {baseline_rate:.{percent_digits}%} {period_label}"
         if abs(points) < Decimal("0.05"):
             return prefix + ", broadly in line after allowing for the change in sales."
         excess = actual_cost - sales * baseline_rate
-        return (prefix + f" ({points:+.1f} percentage points). That puts cost of sales {money(abs(excess))} "
+        return (prefix + f" ({points:+.{percent_digits}f} percentage points). That puts cost of sales {money(abs(excess))} "
                 f"{'higher' if excess > 0 else 'lower'} than if costs had moved in line with sales.")
 
     ytd_text = (results(year_to_date, previous_year_to_date) if year_to_date is not None else

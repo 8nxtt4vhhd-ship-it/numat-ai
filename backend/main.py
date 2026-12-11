@@ -7146,10 +7146,12 @@ def management_period_page(request, year, month, kind, estimate=""):
     else:
         issued = snapshot["issued"]
 
+        percent_digits = 0 if final else 1
+
         def cell(value, percent=False):
             if value is None:
                 return "—"
-            return f"{value:.1%}" if percent else f"{value:,.2f}"
+            return f"{value:.{percent_digits}%}" if percent else f"{value:,.{0 if final else 2}f}"
 
         def editor(action, key, entry, label):
             return (f'<form class="flash-edit" method="post" action="{url}">{form}'
@@ -7170,13 +7172,13 @@ def management_period_page(request, year, month, kind, estimate=""):
         def tile_period(label, value, share, previous, variance):
             if value is None:
                 return f'<div><span>{label}</span><strong>—</strong><small>Incomplete period</small></div>'
-            margin = f'<small class="flash-margin">{share:.1%}</small>' if share is not None else ""
+            margin = f'<small class="flash-margin">{cell(share, True)}</small>' if share is not None else ""
             comparison = "<small>Prior-year comparison unavailable</small>"
             if previous is not None:
                 change = value - previous
                 tone = "up" if change > 0 else "down" if change < 0 else "flat"
                 arrow = "↑ " if change > 0 else "↓ " if change < 0 else ""
-                rate = f" ({variance:+.1%})" if variance is not None else ""
+                rate = f" ({variance:+.{percent_digits}%})" if variance is not None else ""
                 comparison = (f'<small class="flash-change flash-change-{tone}">{arrow}{tile_money(change, True)}'
                               f'{rate} vs last year</small>')
             return f'<div><span>{label}</span><div class="flash-kpi-value"><strong>{tile_money(value)}</strong>{margin}</div>{comparison}</div>'
@@ -7197,7 +7199,7 @@ def management_period_page(request, year, month, kind, estimate=""):
             snapshot, rolling_history=snapshot.get("insight_history"),
             exclude_year_end_payroll_reclass=quickbooks.production(),
         )
-        commentary = management_pnl.flash_commentary(snapshot, results, ytd, prior_ytd)
+        commentary = management_pnl.flash_commentary(snapshot, results, ytd, prior_ytd, percent_digits=percent_digits)
         if final:
             commentary += (("Changes since Flash", management_pnl.final_variance_summary(snapshot)),)
         commentary_panel = ('<section class="flash-commentary"><h3>Performance summary</h3>'
@@ -7232,7 +7234,7 @@ def management_period_page(request, year, month, kind, estimate=""):
                 lines = []
                 for label, value, average in entries:
                     change = value - average
-                    badge = cost_badge(change, f"{change / abs(average):+.1%}" if average else tile_money(change, True))
+                    badge = cost_badge(change, f"{change / abs(average):+.{percent_digits}%}" if average else tile_money(change, True))
                     lines.append(f'<li><strong>{escape(label)}</strong><span>{tile_money(value)} '
                                  f'<small>vs {tile_money(average)}</small> {badge}</span></li>')
                 content = f'<ul class="flash-insight-list">{"".join(lines)}</ul>'
@@ -7248,7 +7250,7 @@ def management_period_page(request, year, month, kind, estimate=""):
                 average = freight_averages[index]
                 change = value - average
                 cost_change = change if index in (1, 3) else -change
-                badge = cost_badge(cost_change, f"{change / abs(average):+.1%}" if average else tile_money(change, True))
+                badge = cost_badge(cost_change, f"{change / abs(average):+.{percent_digits}%}" if average else tile_money(change, True))
                 prior_text = f' <small>vs {tile_money(average)}</small> {badge}'
             total_class = ' class="flash-freight-total"' if index in (2, 4) else ""
             freight_rows.append(f'<li{total_class}><strong>{label}</strong>'

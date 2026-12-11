@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+from math import ceil, floor
 from io import BytesIO
 
 from reportlab.lib.colors import HexColor, white
@@ -71,13 +72,16 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
         text(MARGIN, HEIGHT - 23, f"Numat Systems  |  {kind} report", 8, False, MUTED)
         text(WIDTH - MARGIN, HEIGHT - 23, f"{number} / {page_count}", 8, False, MUTED, True)
 
+    amount_digits = 0 if kind == "Final" else 2
+    percent_digits = 0 if kind == "Final" else 1
+
     def number(value, decimals=0, signed=False):
         if value is None:
             return "-"
         return format(value, f"{'+' if signed else ''},.{decimals}f")
 
     def percent(value, signed=False):
-        return format(value, f"{'+' if signed else ''}.1%") if value is not None else "-"
+        return format(value, f"{'+' if signed else ''}.{percent_digits}%") if value is not None else "-"
 
     rows = management_pnl.flash_rows(snapshot)
     statement_pages = []
@@ -191,9 +195,9 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
         rect(MARGIN, top, CONTENT, 15, BLUE if highlight else (PALE if i % 2 else white))
         ink = white if highlight else DARK
         text(MARGIN + 8, top + 3, label, 8, highlight, ink, max_width=edges[1] - MARGIN - 16)
-        figures = (number(value, 2), number(prior[0], 2), percent(share), percent(yoy), percent(rolling))
+        figures = (number(value, amount_digits), number(prior[0], amount_digits), percent(share), percent(yoy), percent(rolling))
         if kind == "Final":
-            figures += (number((ytd or {}).get(label), 2), number((previous_ytd or {}).get(label), 2))
+            figures += (number((ytd or {}).get(label)), number((previous_ytd or {}).get(label)))
         for column, figure in enumerate(figures, 1):
             text(edges[column + 1] - 8, top + 3, figure, 8, highlight or column == 1, ink, True)
 
@@ -246,7 +250,7 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
             rect(MARGIN, top, CONTENT, 15, BLUE if highlight else PALE if section or i % 2 else white)
             text(MARGIN + (8 if section else 20), top + 3, heading, 8, section, ink, max_width=CONTENT - 280)
             for x, value in ((month_x, actual), (ytd_x, annual)):
-                shown = percent(value) if is_percent else number(value, 2)
+                shown = percent(value) if is_percent else number(value)
                 text(x, top + 3, shown, 8, section, ink, right=True)
         pdf.showPage()
     if kind == "Final":
@@ -256,12 +260,14 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
         text(MARGIN, 126, "The index weights both measures equally.", 10, False, MUTED)
         chart_history = snapshot.get("growth_history")
         points = growth_index({**snapshot, "history": chart_history}) if chart_history is not None else growth_index(snapshot)
-        analysis = growth_analysis(points, partial=period == date.today().replace(day=1))
+        analysis = growth_analysis(points, partial=period == date.today().replace(day=1), percent_digits=0)
         values = [value for _, *series in points for value in series if value is not None]
         if values:
-            low = min(Decimal(0), min(values))
-            high = max(Decimal(0), max(values))
-            span = high - low or Decimal(1)
+            low_points = floor(min(Decimal(0), min(values)) * 100)
+            high_points = ceil(max(Decimal(0), max(values)) * 100)
+            step = max(1, ceil((high_points - low_points) / 4))
+            high = Decimal(low_points + step * 4) / 100
+            span = Decimal(step * 4) / 100
             x_start, x_end = MARGIN + 62, WIDTH - MARGIN - 26
             y_top, y_bottom = 187, 418 if analysis else 490
 
@@ -279,8 +285,7 @@ def flash_pdf(snapshot, *, exclude_year_end_payroll_reclass=False):
                 value = high - span * tick / 4
                 position = y(value)
                 rule(x_start, x_end, position)
-                precision = 2 if span < Decimal("0.004") else 1 if span < Decimal("0.04") else 0
-                text(x_start - 8, position - 4, f"{value:.{precision}%}", 8, False, MUTED, True)
+                text(x_start - 8, position - 4, f"{value:.0%}", 8, False, MUTED, True)
             for index, (key, *_) in enumerate(points):
                 if index % 2 == 0 or index == len(points) - 1:
                     text(x(index) + 13, y_bottom + 11, date.fromisoformat(key + "-01").strftime("%b %y"),
