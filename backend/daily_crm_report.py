@@ -13,7 +13,8 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=BASE_DIR / ".env")
 
 from app_settings import get_daily_crm_report_settings, normalize_email_recipients
-from crm import fetch_crm_activities, sync_filemaker_crm_recent_cache
+from crm import extract_emails, fetch_crm_activities, sync_filemaker_crm_recent_cache
+from filemaker import fetch_filemaker_master_data
 from m365 import has_m365_reporting_config, send_m365_reporting_mail
 
 
@@ -117,6 +118,8 @@ def is_routine_non_sales_activity(activity):
 
 
 def resolve_customer(activity):
+    if activity.get("report_customer"):
+        return activity["report_customer"]
     candidates = (
         activity.get("customer_company"), activity.get("customer_label"),
         activity.get("recipient_company"), activity.get("sender_company"),
@@ -127,6 +130,41 @@ def resolve_customer(activity):
         if value and normalized not in {"numat samples", "numat systems", "numat systems customer service"}:
             return value
     return "Customer not identified"
+
+
+def reconcile_report_locations(activities, directory):
+    customers = directory.get("customers_by_key") or {}
+    inactive_keys = set(directory.get("inactive_customer_keys") or [])
+    inactive_names = set(directory.get("inactive_customer_names") or [])
+    inactive_names.update(
+        str(company.get("company") or "").strip().casefold()
+        for company in directory.get("companies", [])
+        if str(company.get("type") or "").strip().casefold() == "other"
+    )
+    branches_by_email = {}
+    for contact in directory.get("all_contacts") or []:
+        key = contact.get("customer_ref")
+        email = str(contact.get("email") or "").strip().casefold()
+        if email and key in customers and str(contact.get("active") or "").strip().casefold() == "active":
+            branches_by_email.setdefault(email, set()).add(key)
+
+    for activity in activities:
+        customer = resolve_customer(activity)
+        stale = (
+            activity.get("customer_primary_key") in inactive_keys
+            or customer.casefold() in inactive_names
+        )
+        if not stale:
+            yield activity
+            continue
+        participants = extract_emails(activity.get("sender_email") or "") + extract_emails(activity.get("to") or "")
+        matches = {
+            key for email in participants
+            for key in branches_by_email.get(email.casefold(), ())
+            if key not in inactive_keys
+        }
+        current = customers[next(iter(matches))].get("company") if len(matches) == 1 else None
+        yield {**activity, "report_customer": current or "Location needs confirmation"}
 
 
 def activity_evidence(activity):
@@ -176,6 +214,7 @@ def generate_analysis(report_day, activities):
             "Treat shipping documents, invoices, payroll, accounts payable and routine acknowledgements as operational noise unless they reveal a meaningful order, opportunity, risk or required action.",
             "Do not group unrelated customers under NuMat Samples; use the external company shown in each evidence item.",
             "Combine related entries for the same customer.",
+            "Use the customer label supplied with each evidence item. If it says Location needs confirmation, do not infer a branch from the subject or notes.",
             "Opportunities include new repair orders, appointments, expected repair loads, expansion interest and positive commercial signals.",
             "Follow-ups include promised callbacks, messages awaiting response, scheduled future contact and clear next actions.",
             "Concerns include complaints, quality issues, pricing resistance, reduced demand, repeated non-response or signs of disengagement.",
@@ -236,6 +275,11 @@ def generate_report(report_day):
         )
     diagnostics = activity_diagnostics(result, report_day)
     activities = activities_for_day(result, report_day)
+    if activities:
+        directory = fetch_filemaker_master_data(force_refresh=True)
+        if directory.get("status") != "ok":
+            raise RuntimeError("FileMaker contacts and locations could not be refreshed for the Daily CRM Summary.")
+        activities = list(reconcile_report_locations(activities, directory))
     analysis = generate_analysis(report_day, activities) if activities else {
         "overall_summary": "No material CRM activity was recorded for this date.",
         "opportunities": [], "follow_ups": [], "concerns": [], "meaningful_updates": [],
